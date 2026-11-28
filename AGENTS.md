@@ -253,6 +253,13 @@ Authentication submission:
 3. Keep updates short, factual, and specific.
 4. Update related docs (`README.md`, `docs/*`) when needed.
 
+## GitHub Notifications
+
+- The Elevator Robot Mattermost channel `#arcane-kitchen` mirrors Brain in Cup's detailed PR lifecycle, discussion, review, inline-comment, and `main` push notifications.
+- `.github/workflows/mattermost-notifications.yml` runs trusted code from `main` with the channel-locked `ARCANE_KITCHEN_MATTERMOST_WEBHOOK_URL` repository secret. Never check out PR head code in its secret-bearing job.
+- `.github/workflows/mattermost-review-events.yml` relays review event IDs without secrets; the receiver validates them and fetches GitHub details. It also runs notification tests when the workflows or notifier change.
+- Run `python3 -m unittest discover -s scripts/notifications -p 'test_*.py' -v`. Coverage, live verification, and maintenance are documented in `docs/github-notifications.md`.
+
 ## AWS Account Migration Tool
 
 - `scripts/migrate-aws-account.cjs` migrates production Cognito identities, application records, and recipe images from the Brain account to the dedicated Arcane.Kitchen account; configuration is in `scripts/aws-account-migration.config.cjs`.
