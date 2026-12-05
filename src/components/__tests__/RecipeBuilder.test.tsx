@@ -46,12 +46,14 @@ const {
   mockRecipeIngredientList,
   mockFeaturedRecipeGet,
   mockRecipeCreate,
+  mockRecipeDelete,
   mockFavoriteCreate,
   mockFavoriteDelete,
   mockCommentCreate,
   mockCommentDelete,
 } = vi.hoisted(() => ({
   mockRecipeCreate: vi.fn().mockResolvedValue({ data: { id: 'new-id' } }),
+  mockRecipeDelete: vi.fn().mockResolvedValue({ data: {} }),
   mockFavoriteCreate: vi
     .fn()
     .mockResolvedValue({ data: { id: 'new-favorite' } }),
@@ -108,7 +110,7 @@ vi.mock('aws-amplify/data', () => ({
         get: mockRecipeGet,
         create: mockRecipeCreate,
         update: vi.fn().mockResolvedValue({ data: {}, errors: undefined }),
-        delete: vi.fn().mockResolvedValue({ data: {}, errors: undefined }),
+        delete: mockRecipeDelete,
       },
       Ingredient: {
         create: vi.fn().mockResolvedValue({
@@ -198,6 +200,7 @@ describe('RecipeBuilder Component', () => {
       .mockResolvedValue({ data: {}, errors: undefined });
     mockUpdateUserAttributes.mockClear();
     mockRecipeCreate.mockClear().mockResolvedValue({ data: { id: 'new-id' } });
+    mockRecipeDelete.mockClear().mockResolvedValue({ data: {} });
     mockFavoriteCreate
       .mockClear()
       .mockResolvedValue({ data: { id: 'new-favorite' } });
@@ -221,6 +224,61 @@ describe('RecipeBuilder Component', () => {
       screen.getByRole('textbox', { name: 'Search recipes' })
     ).toBeInTheDocument();
   }, 40000);
+
+  it('keeps owner actions on the photo and preserves guarded deletion without opening the recipe', async () => {
+    mockRecipeList.mockResolvedValue({
+      data: [
+        createMockRecipe({ ownerId: 'testuser' }),
+        createMockRecipe({ id: 'other', name: 'Another cook’s recipe' }),
+      ],
+    });
+    const user = userEvent.setup();
+    await renderRecipeBuilder(defaultRecipeBuilderProps);
+    const ownedCard = (
+      await screen.findByRole('button', {
+        name: 'Test Recipe',
+      })
+    ).closest('article')!;
+    const otherCard = (
+      await screen.findByRole('button', {
+        name: 'Another cook’s recipe',
+      })
+    ).closest('article')!;
+
+    for (const name of ['Edit', 'Delete']) {
+      expect(
+        within(ownedCard)
+          .getByRole('button', { name })
+          .closest('.ak-feed-photo')
+      ).not.toBeNull();
+      expect(
+        within(otherCard).queryByRole('button', { name })
+      ).not.toBeInTheDocument();
+    }
+    for (const card of [ownedCard, otherCard]) {
+      expect(
+        card.querySelector('.ak-feed-card-body')!.lastElementChild
+      ).toHaveClass('ak-card-footer');
+    }
+
+    await user.click(within(ownedCard).getByRole('button', { name: 'Delete' }));
+    expect(mockRecipeDelete).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(window.location.search).toBe('');
+    await user.click(
+      within(ownedCard).getByRole('button', {
+        name: 'Delete permanently',
+      })
+    );
+    await waitFor(() =>
+      expect(mockRecipeDelete).toHaveBeenCalledExactlyOnceWith(
+        { id: 'recipe-1' },
+        { authMode: 'userPool' }
+      )
+    );
+    expect(ownedCard).not.toBeInTheDocument();
+    expect(otherCard).toBeInTheDocument();
+  });
 
   it('keeps a cached own profile and in-progress editor mounted during refresh', async () => {
     const profile = {
@@ -503,7 +561,7 @@ describe('RecipeBuilder Component', () => {
     const user = userEvent.setup();
     await renderRecipeBuilder(defaultRecipeBuilderProps);
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'The kitchen is taking a moment'
+      'Recipes unavailable'
     );
     mockRecipeList.mockResolvedValue({
       data: [createMockRecipe({ name: 'Recovered recipe' })],
@@ -889,9 +947,9 @@ describe('RecipeBuilder Component', () => {
       name: 'Prep time (minutes)',
     });
     await user.type(duration, '90');
-    expect(screen.getByText('01:30')).toBeInTheDocument();
+    expect(screen.getByText('1 hr 30 min')).toBeInTheDocument();
     await user.clear(duration);
-    expect(screen.queryByText('01:30')).not.toBeInTheDocument();
+    expect(screen.queryByText('1 hr 30 min')).not.toBeInTheDocument();
     const disclosure = screen.getByText('Notes & equipment');
     await user.click(disclosure);
     await user.type(screen.getByLabelText('Notes'), 'Keep refrigerated.');
@@ -1144,6 +1202,7 @@ describe('RecipeBuilder Component', () => {
     mockRecipeUploadData.mockClear();
 
     await renderRecipeBuilder(defaultRecipeBuilderProps);
+    await user.click(screen.getByRole('button', { name: 'Create a recipe' }));
 
     const titleInput = screen.getAllByPlaceholderText(
       'e.g., Black garlic & wild mushroom broth'
@@ -1157,6 +1216,7 @@ describe('RecipeBuilder Component', () => {
 
     const ingredientInput = screen.getAllByLabelText('Ingredient')[0];
     await user.type(ingredientInput, 'Flour');
+    await user.type(screen.getByLabelText('Step 1'), 'Mix and bake.');
 
     const fileInput =
       document.querySelector<HTMLInputElement>('input[type="file"]');
@@ -1612,7 +1672,8 @@ describe('RecipeBuilder Component', () => {
     expect(
       screen.queryByRole('link', { name: 'Drafts' })
     ).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByRole('button', { name: 'Discard' }));
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }));
     await waitFor(async () =>
       expect(await loadRecipeDraftsForOwner('testuser')).toEqual([])
     );
@@ -1649,10 +1710,8 @@ describe('RecipeBuilder Component', () => {
     await user.type(ingredientUnit, 'cups');
     await user.type(ingredientName, 'Flour');
 
-    const addPhotoDropzone = screen.getByRole('button', { name: 'Add Photo' });
-    const fileInput = addPhotoDropzone.parentElement?.querySelector(
-      'input[type="file"]'
-    ) as HTMLInputElement | null;
+    await user.type(screen.getByLabelText('Step 1'), 'Mix and bake.');
+    const fileInput = screen.getByLabelText('Recipe photo') as HTMLInputElement;
     expect(fileInput).not.toBeNull();
 
     const imageFile = new File(['draft-image'], 'draft-image.jpg', {
@@ -1698,7 +1757,7 @@ describe('RecipeBuilder Component', () => {
     );
 
     await user.click(
-      await screen.findByRole('button', { name: /update avatar/i })
+      await screen.findByRole('button', { name: /edit name and portrait/i })
     );
 
     const modal = (await screen.findByText('Who are you?')).closest(
@@ -1760,7 +1819,7 @@ describe('RecipeBuilder Component', () => {
     );
 
     await user.click(
-      await screen.findByRole('button', { name: /update avatar/i })
+      await screen.findByRole('button', { name: /edit name and portrait/i })
     );
     const nameInput = screen.getByRole('textbox', { name: 'Name' });
     expect(nameInput).toHaveValue('test');
@@ -1792,7 +1851,7 @@ describe('RecipeBuilder Component', () => {
     );
 
     await user.click(
-      await screen.findByRole('button', { name: /update avatar/i })
+      await screen.findByRole('button', { name: /edit name and portrait/i })
     );
 
     const modal = (await screen.findByText('Who are you?')).closest(

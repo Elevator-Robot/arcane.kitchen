@@ -39,7 +39,9 @@ Simple model overview: [`docs/data-models.md`](docs/data-models.md)
 
 For a backend-free UI preview, set `VITE_MOCK_PREVIEW=true` in `.env.local`, then run `npm ci` and `npm run dev`. The preview strip switches between a guest, the fictional Rowan account, and an admin preview. Demo recipes, saves, comments, uploads, profile changes, and featured-recipe selection persist across reloads in the current tab (`arcaneKitchen.previewData.v1` sessionStorage). Production builds exclude this mode and its fixtures. Remove the flag to use a real backend.
 
-The UI's culinary-guild design and cooking companion are documented in [UI design](docs/ui-design.md).
+The UI and cooking companion are documented in [UI design](docs/ui-design.md).
+The [public-release review](docs/public-release-review.md) covers pagination,
+browser verification, and mandatory deployment/launch gates.
 
 Prerequisites:
 
@@ -75,7 +77,7 @@ npm run destroy:sandbox
 - Production deploys run through Amplify Hosting using `amplify.yml`.
 - `amplify_outputs.json` is generated during deploy and used by the frontend at runtime.
 - Hosting uses Node.js 24 and one locked `npm ci` install; only npm downloads are cached.
-- The ingredient-storage and authorization changes require a coordinated backend/frontend deployment. Existing recipes need no backfill; old frontend tabs must reload. See [review and rollout notes](docs/repository-review.md).
+- Ingredient-storage, authorization, and cursor-query changes require a coordinated backend/frontend deployment. Verify legacy chronology/index-key coverage before promoting pagination; old frontend tabs must reload. See [review and rollout notes](docs/public-release-review.md).
 - New owner-scoped photo uploads use `recipe-uploads/`; existing `recipe-images/` keys remain readable. The disjoint roots satisfy Amplify's storage access-path validation.
 
 ## Verification
@@ -85,10 +87,13 @@ npm run lint:strict
 npm run test:run
 npm run check:backend
 npm run check:backend:synth
+npm run check:browser
 node --test scripts/resolve-ampx-entry.test.cjs scripts/migrate-aws-account.test.cjs
 python3 -m unittest discover -s scripts/notifications -p 'test_*.py' -v
 npm run build
 npm audit --omit=dev
+npx playwright install chromium
+npm run test:browser
 ```
 
 The review's fixed findings, performance measurements, and remaining risks are in

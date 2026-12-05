@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { client } from './dataClient';
 import { isMockPreview } from './preview/config';
 import PreviewControls from './preview/PreviewControls';
-import { useAuthenticator } from '@aws-amplify/ui-react-core';
+import type { AuthenticatorProps } from '@aws-amplify/ui-react';
 import {
   fetchAuthSession,
   fetchUserAttributes,
@@ -43,7 +43,12 @@ const authFormFields = {
   },
   confirmSignUp: {
     confirmation_code: {
-      labelHidden: true,
+      label: 'Confirmation code',
+      placeholder: '6-digit code',
+      autocomplete: 'one-time-code',
+      type: 'text',
+      pattern: '[0-9]{6}',
+      maxLength: 6,
     },
   },
 };
@@ -106,108 +111,10 @@ const persistAuthState = (authState: PersistedAuthState | null) => {
 };
 
 function ConfirmationCodeHeader() {
-  const [code, setCode] = useState(Array(6).fill(''));
-  const { updateForm } = useAuthenticator((context) => [context.updateForm]);
-
-  const syncConfirmationField = (confirmationCode: string) => {
-    updateForm({
-      name: 'confirmation_code',
-      value: confirmationCode,
-    });
-
-    updateForm({
-      name: 'confirmationCode',
-      value: confirmationCode,
-    });
-
-    updateForm({
-      name: 'code',
-      value: confirmationCode,
-    });
-
-    const confirmationInput = document.querySelector<HTMLInputElement>(
-      'form[data-amplify-authenticator-confirmsignup] input[name="confirmation_code"]'
-    );
-
-    if (confirmationInput) {
-      confirmationInput.value = confirmationCode;
-    }
-  };
-
-  const setDigit = (index: number, value: string) => {
-    const nextValue = value.replace(/\D/g, '').slice(-1);
-    const nextCode = [...code];
-    nextCode[index] = nextValue;
-    setCode(nextCode);
-
-    const confirmationCode = nextCode.join('');
-    syncConfirmationField(confirmationCode);
-
-    if (nextValue && index < nextCode.length - 1) {
-      const nextInput = document.getElementById(
-        `confirmation-code-${index + 1}`
-      );
-      nextInput?.focus();
-    }
-  };
-
-  const handleKeyDown = (
-    index: number,
-    event: React.KeyboardEvent<HTMLInputElement>
-  ) => {
-    if (event.key === 'Backspace' && !code[index] && index > 0) {
-      const previousInput = document.getElementById(
-        `confirmation-code-${index - 1}`
-      );
-      previousInput?.focus();
-    }
-  };
-
-  const handlePaste = (event: React.ClipboardEvent<HTMLInputElement>) => {
-    event.preventDefault();
-    const pastedCode = event.clipboardData
-      .getData('text')
-      .replace(/\D/g, '')
-      .slice(0, 6)
-      .split('');
-
-    if (!pastedCode.length) return;
-
-    const nextCode = Array(6)
-      .fill('')
-      .map((_, index) => pastedCode[index] || '');
-
-    setCode(nextCode);
-    syncConfirmationField(nextCode.join(''));
-
-    const nextFocusIndex = Math.min(pastedCode.length, 6) - 1;
-    document.getElementById(`confirmation-code-${nextFocusIndex}`)?.focus();
-  };
-
   return (
-    <div className="confirmation-code-panel">
-      <p className="amplify-authenticator__subtitle">
-        Enter the 6-digit code we sent to your email.
-      </p>
-
-      <div className="confirmation-code-grid">
-        {code.map((digit, index) => (
-          <input
-            key={index}
-            id={`confirmation-code-${index}`}
-            name={`confirmation-code-${index}`}
-            aria-label={`Confirmation code digit ${index + 1}`}
-            className="confirmation-code-input"
-            inputMode="numeric"
-            maxLength={1}
-            onChange={(event) => setDigit(index, event.target.value)}
-            onKeyDown={(event) => handleKeyDown(index, event)}
-            onPaste={handlePaste}
-            value={digit}
-          />
-        ))}
-      </div>
-    </div>
+    <h2 className="amplify-heading text-2xl leading-tight">
+      Confirm your email
+    </h2>
   );
 }
 
@@ -264,17 +171,19 @@ export function AppRouteAware() {
   }
   if (!knownRoute)
     return (
-      <main className="flex min-h-dvh flex-col bg-[var(--theme-bg)] text-center">
+      <main
+        style={sanctuaryThemeStyle()}
+        className="flex min-h-dvh flex-col bg-[var(--theme-bg)] text-center"
+      >
         <div className="ak-page-rail ak-workspace flex flex-1 items-center justify-center">
           <div className="ak-panel w-full p-8 sm:p-12">
             <ErrorArtwork />
             <p className="text-sm font-semibold text-[var(--theme-accent)]">
-              404 · A wrong turn in the kitchen
+              404
             </p>
-            <h1 className="mt-3 text-3xl">This page isn't on the menu.</h1>
+            <h1 className="mt-3 text-3xl">Page not found</h1>
             <p className="mt-4 text-[var(--theme-text-muted)]">
-              The address may have changed. Let's find something delicious
-              instead.
+              This address may have changed or no longer exists.
             </p>
             <Link
               to="/discover"
@@ -357,6 +266,8 @@ function App({ pathname, search }: AppProps = {}) {
     document.title = `${title} · Arcane Kitchen`;
   }, [currentPathname, currentSearch, isAuthenticated, isAdmin, ownerUsername]);
   const [showAuth, setShowAuth] = useState(false);
+  const [previewAuthServices, setPreviewAuthServices] =
+    useState<AuthenticatorProps['services']>();
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const refreshAuthState = useCallback(async () => {
@@ -520,12 +431,22 @@ function App({ pathname, search }: AppProps = {}) {
       style={sanctuaryThemeStyle(
         isAuthenticated ? profileCache?.kitchenIdentity?.theme : undefined
       )}
-      className={`ak-page-glow h-screen h-dvh overflow-x-hidden overflow-y-hidden text-[var(--theme-text)] ${isMockPreview ? 'ak-mock-preview' : ''}`}
+      className={`ak-page-glow flex h-screen h-dvh flex-col overflow-x-hidden overflow-y-hidden text-[var(--theme-text)] ${isMockPreview ? 'ak-mock-preview' : ''}`}
     >
       {isMockPreview && (
         <PreviewControls
           member={isAuthenticated}
           admin={isAdmin}
+          onPreviewAuth={async () => {
+            window.sessionStorage.setItem('arcaneKitchen.previewRole', 'guest');
+            await refreshAuthState();
+            const { configurePreviewAuth, previewServices } = await import(
+              './preview/auth'
+            );
+            configurePreviewAuth();
+            setPreviewAuthServices(previewServices);
+            setShowAuth(true);
+          }}
           onAdminSwitch={() => {
             window.sessionStorage.setItem(
               'arcaneKitchen.previewRole',
@@ -584,7 +505,7 @@ function App({ pathname, search }: AppProps = {}) {
                   },
                 }}
                 formFields={authFormFields}
-                services={authServices}
+                services={previewAuthServices || authServices}
               >
                 {() => <AuthSuccess onComplete={handleAuthComplete} />}
               </Authenticator>

@@ -1,4 +1,11 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { Check, Compass, X } from 'lucide-react';
 import type { Recipe, User } from '../../types/profile';
 import {
@@ -19,6 +26,13 @@ import ColorSchemeImage from '../ui/ColorSchemeImage';
 import { BIRTHSIGN_ARTWORK } from '../../theme/birthsignArtwork';
 import { FAMILIAR_ARTWORK } from '../../theme/familiarArtwork';
 import { SANCTUARY_ARTWORK } from '../../theme/sanctuaryArtwork';
+import { client } from '../../dataClient';
+import {
+  browseCollection,
+  hasBrowseApi,
+  mergeCollectionRows,
+} from '../../utils/browseCollection';
+import CollectionContinuation from '../CollectionContinuation';
 
 type SanctuaryId = (typeof KITCHEN_CLASSES)[number]['id'];
 type FamiliarId = (typeof KITCHEN_FAMILIARS)[number]['id'];
@@ -154,7 +168,7 @@ export function SanctuaryBanner({
           {onChangePortrait && (
             <button
               type="button"
-              aria-label="update avatar"
+              aria-label="Edit name and portrait"
               onClick={onChangePortrait}
               className="ak-artwork-trigger pointer-events-auto absolute inset-0 rounded-full"
             ></button>
@@ -344,6 +358,62 @@ export function CustomizeSanctuary({
   );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  const [pinRecipes, setPinRecipes] = useState(recipes);
+  const [pinToken, setPinToken] = useState<string | null>(null);
+  const [pinLoading, setPinLoading] = useState(false);
+  const [pinError, setPinError] = useState('');
+  const pinRequest = useRef(0);
+  const pinBusy = useRef(false);
+  const pinTokens = useRef(new Set<string>());
+  const loadPinRecipes = useCallback(
+    async (nextToken?: string) => {
+      if (
+        section !== 'signatureRecipeId' ||
+        !hasBrowseApi(client) ||
+        pinBusy.current
+      )
+        return;
+      pinBusy.current = true;
+      const revision = ++pinRequest.current;
+      setPinLoading(true);
+      setPinError('');
+      try {
+        const page = await browseCollection(client, {
+          collection: 'ownedRecipes',
+          limit: 24,
+          order: 'desc',
+          ...(nextToken ? { nextToken } : {}),
+        });
+        if (revision !== pinRequest.current) return;
+        if (!nextToken) pinTokens.current.clear();
+        if (page.nextToken && pinTokens.current.has(page.nextToken))
+          throw new Error('The recipe cursor repeated.');
+        if (page.nextToken) pinTokens.current.add(page.nextToken);
+        const rows = page.items
+          .filter((row) => !row.isHidden)
+          .map((row) => ({ id: row.id, title: row.name }));
+        setPinRecipes((old) => mergeCollectionRows(old, rows));
+        setPinToken(page.nextToken);
+      } catch (failure) {
+        console.error('Could not load pin choices:', failure);
+        if (revision === pinRequest.current)
+          setPinError('Recipes could not be loaded. Please try again.');
+      } finally {
+        if (revision === pinRequest.current) {
+          setPinLoading(false);
+          pinBusy.current = false;
+        }
+      }
+    },
+    [section]
+  );
+  useEffect(() => {
+    void loadPinRecipes();
+    return () => {
+      pinRequest.current += 1;
+      pinBusy.current = false;
+    };
+  }, [loadPinRecipes]);
   const initial = normalizeKitchenIdentity(user.kitchenIdentity);
   const changed = draft[section] !== initial[section];
   const setField = <K extends keyof KitchenIdentity>(
@@ -384,7 +454,7 @@ export function CustomizeSanctuary({
         onSubmit={submit}
         className="mx-auto w-full max-w-3xl overflow-hidden rounded-3xl border border-[var(--theme-border)] bg-[var(--theme-surface)] shadow-2xl"
       >
-        <header className="flex items-start justify-between gap-4 border-b border-[var(--theme-border)] p-5 sm:px-8 sm:py-6">
+        <header className="flex items-start justify-between gap-4 p-5 sm:px-8 sm:py-6">
           <div>
             <h2 className="text-2xl">{EDIT_TITLES[section]}</h2>
           </div>
@@ -481,37 +551,62 @@ export function CustomizeSanctuary({
               </fieldset>
             )}
             {section === 'signatureRecipeId' && (
-              <label className="grid gap-2">
-                <span className="text-sm font-bold">
-                  Pin a signature creation
-                </span>
+              <div className="grid gap-2">
+                <span className="text-sm font-bold">Pinned recipe</span>
                 <select
-                  aria-label="Pin a signature creation"
-                  value={
-                    recipes.some(
-                      (recipe) => String(recipe.id) === draft.signatureRecipeId
-                    )
-                      ? draft.signatureRecipeId
-                      : ''
-                  }
+                  aria-label="Pinned recipe"
+                  value={draft.signatureRecipeId}
                   onChange={(event) =>
                     setField('signatureRecipeId', event.target.value)
                   }
                   className="ak-input w-full min-w-0 rounded-xl px-3 py-3 text-sm"
                 >
                   <option value="">No pinned recipe</option>
-                  {recipes.map((recipe) => (
+                  {draft.signatureRecipeId &&
+                    !pinRecipes.some(
+                      (recipe) => String(recipe.id) === draft.signatureRecipeId
+                    ) && (
+                      <option value={draft.signatureRecipeId}>
+                        Current pinned recipe
+                      </option>
+                    )}
+                  {pinRecipes.map((recipe) => (
                     <option key={recipe.id} value={String(recipe.id)}>
                       {recipe.title}
                     </option>
                   ))}
                 </select>
                 <span className="text-xs text-[var(--theme-text-muted)]">
-                  {recipes.length
-                    ? 'Choose one of your published recipes to welcome visitors.'
-                    : 'Publish your first recipe to give it pride of place here.'}
+                  {pinRecipes.length || pinLoading || pinToken || pinError
+                    ? 'The pinned recipe appears first on your profile.'
+                    : 'Publish a recipe before choosing a pin.'}
                 </span>
-              </label>
+                {pinLoading && (
+                  <p role="status" className="text-sm">
+                    Loading recipes…
+                  </p>
+                )}
+                {pinError && (
+                  <div role="alert">
+                    <p>{pinError}</p>
+                    <Button
+                      variant="secondary"
+                      onClick={() => void loadPinRecipes(pinToken || undefined)}
+                    >
+                      Try again
+                    </Button>
+                  </div>
+                )}
+                <CollectionContinuation
+                  loading={pinLoading}
+                  hasMore={Boolean(pinToken)}
+                  onMore={() => {
+                    if (pinToken) void loadPinRecipes(pinToken);
+                  }}
+                  label="Load more recipes"
+                  empty={!pinRecipes.length}
+                />
+              </div>
             )}
           </fieldset>
         </div>

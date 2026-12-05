@@ -180,8 +180,11 @@ export default function ProfileHeader({
                   ).id
                 ]
               }
-              alt=""
-              aria-hidden="true"
+              alt={
+                kitchenTheme(
+                  normalizeKitchenIdentity(user.kitchenIdentity).theme
+                ).name
+              }
               className="ak-birthsign-soft-edge pointer-events-none absolute inset-0 h-full w-full object-contain"
             />
             {isOwnProfile && onEditBirthsign && (
@@ -204,9 +207,7 @@ export default function ProfileHeader({
                 className={`ak-bio-text ${isEditingBio && isOwnProfile ? 'invisible' : ''}`}
               >
                 {(isEditingBio && isOwnProfile ? draftBio : user.bio) ||
-                  (isOwnProfile
-                    ? 'Add a little lore about your kitchen.'
-                    : 'Letting the recipes tell the story.')}
+                  (isOwnProfile ? 'Add a short bio.' : 'No bio added.')}
               </p>
               {isOwnProfile && !isEditingBio && (
                 <button
@@ -229,7 +230,7 @@ export default function ProfileHeader({
                   aria-label="bio"
                   maxLength={PROFILE_BIO_LIMIT}
                   disabled={savingBio}
-                  placeholder="Add a little lore about your kitchen."
+                  placeholder="Add a short bio."
                   className="ak-bio-text absolute inset-0 h-full w-full resize-none overflow-hidden border-0 bg-transparent outline-none"
                 />
               )}
@@ -298,7 +299,7 @@ export default function ProfileHeader({
             className="my-auto w-full max-w-3xl shrink-0 rounded-2xl border border-[var(--theme-border)] bg-[var(--theme-surface)] p-4 shadow-cozy-lg"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold">Who are you?</h3>
+              <h2 className="text-xl font-semibold">Who are you?</h2>
               <button
                 type="button"
                 disabled={savingIdentity}

@@ -4,6 +4,22 @@ This document gives a simple overview of the app's current backend models.
 
 Source of truth: `amplify/data/resource.ts`.
 
+## Cursor collection query
+
+- `browseCollection` is a read-only Lambda-backed AWSJSON query. Public recipe
+  pages and targeted statistics accept guest IAM or member user-pool auth;
+  private collections derive the owner from session claims, and admin reads
+  require the live `Admins` group.
+- `amplify/paginationIndexes.ts` adds chronology/owner/favorite/parent GSIs to the
+  existing Amplify custom tables while preserving schema indexes.
+- `RecipeIngredient.recipeIngredientsByRecipe` supports indexed legacy details.
+- Collection pages are capped at 24 items/four evaluated source pages. Empty
+  pages may continue; counts cannot silently be partial. Full authorization,
+  consistency, key-coverage prerequisites, and deployment limits are in
+  [the release review](public-release-review.md).
+- Native model authorization is unchanged. This query is not a replacement for
+  comprehensive backend visibility and ban enforcement.
+
 ## `Recipe`
 
 Purpose: stores recipe posts shown in the shared feed.
@@ -138,7 +154,7 @@ Main fields:
 - `displayName` (required)
 - `bio`
 - `avatar` (preset filename)
-- `kitchenIdentity` (optional JSON): `theme`, `calling`, `familiar`, `motto`, `quest`, `sideQuest`, `pantry`, `signatureRecipeId`. The persisted `theme` and `calling` keys are presented as Birthsign and Sanctuary; their legacy option IDs remain stable. `motto` and `pantry` are retained in stored JSON for compatibility but have no editor or profile display. Defaults and limits live in `src/utils/kitchenIdentity.ts`; presets represent creative choices rather than earned achievements.
+- `kitchenIdentity` (optional JSON): `theme`, `calling`, `familiar`, `motto`, `quest`, `sideQuest`, `pantry`, `signatureRecipeId`. The persisted `theme` and `calling` keys are presented as sign and Sanctuary; legacy option IDs remain stable. `motto` and `pantry` are retained for compatibility but have no editor/display. Defaults and limits live in `src/utils/kitchenIdentity.ts`; presets are creative choices, not achievements.
 - `needsUsernameSetup`
 - `usernameUpdatedAt` (persists the UI's name-change cooldown)
 - `isBanned`

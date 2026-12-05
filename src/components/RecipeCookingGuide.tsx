@@ -87,7 +87,6 @@ export default function RecipeCookingGuide({
           className="ak-ingredient-sheet"
           aria-labelledby={`ingredients-${recipeId}`}
         >
-          <p className="ak-eyebrow">Gather your ingredients</p>
           <h4 id={`ingredients-${recipeId}`}>
             Ingredients <span>{ingredients.length || ''}</span>
           </h4>
@@ -121,12 +120,11 @@ export default function RecipeCookingGuide({
           className="ak-method-sheet"
           aria-labelledby={`method-${recipeId}`}
         >
-          <p className="ak-eyebrow">Bring it all together</p>
           <h4 id={`method-${recipeId}`}>Instructions</h4>
           <div className="ak-cooking-progress">
             <p role="status">
               {current.steps.length} of {instructions.length} steps complete
-              {finished ? ' · Enjoy your creation.' : ''}
+              {finished ? ' · Complete' : ''}
             </p>
             <progress
               value={current.steps.length}

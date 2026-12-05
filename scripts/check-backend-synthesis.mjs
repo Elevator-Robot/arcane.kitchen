@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -52,7 +60,46 @@ try {
   if (result.status !== 0) process.exitCode = result.status || 1;
   else if (!existsSync(join(outputDir, 'manifest.json')))
     throw new Error('Backend synthesis did not produce an assembly.');
-  else console.log('Backend synthesis passed (offline; no AWS credentials).');
+  else {
+    const resources = readdirSync(outputDir, { recursive: true })
+      .filter((file) => file.endsWith('.template.json'))
+      .flatMap((file) =>
+        Object.values(
+          JSON.parse(readFileSync(join(outputDir, file), 'utf8')).Resources ||
+            {}
+        )
+      );
+    const tables = resources.filter(
+      (resource) => resource.Type === 'Custom::AmplifyDynamoDBTable'
+    );
+    for (const [partition, sort, indexName] of [
+      ['__typename', 'createdAt', 'collectionByCreatedAt'],
+      ['ownerId', 'createdAt', 'ownerByCreatedAt'],
+      ['userId', 'createdAt', 'userByCreatedAt'],
+      ['recipeId', 'userId', 'recipeByUser'],
+      ['recipeId', 'createdAt', 'recipeByCreatedAt'],
+      ['parentId', 'createdAt', 'parentByCreatedAt'],
+      ['recipeId', undefined, 'recipeIngredientsByRecipe'],
+    ]) {
+      const index = tables
+        .flatMap((table) => table.Properties.globalSecondaryIndexes || [])
+        .find((entry) => entry.indexName === indexName);
+      assert.ok(index, `Missing pagination index: ${indexName}`);
+      assert.deepEqual(index.keySchema, [
+        { attributeName: partition, keyType: 'HASH' },
+        ...(sort ? [{ attributeName: sort, keyType: 'RANGE' }] : []),
+      ]);
+    }
+    assert.equal(
+      tables
+        .flatMap((table) => table.Properties.globalSecondaryIndexes || [])
+        .filter((index) => index.indexName === 'collectionByCreatedAt').length,
+      3
+    );
+    console.log(
+      'Backend synthesis and pagination indexes passed (offline; no AWS credentials).'
+    );
+  }
 } finally {
   rmSync(outputDir, { recursive: true, force: true });
 }

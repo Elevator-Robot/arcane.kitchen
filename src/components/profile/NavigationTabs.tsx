@@ -7,12 +7,16 @@ export default function NavigationTabs({
   active,
   recipesCount,
   savedCount,
+  recipesPartial = false,
+  savedPartial = false,
   showBackrooms = false,
   onChange,
 }: {
   active: TabKey;
-  recipesCount: number;
-  savedCount: number;
+  recipesCount?: number;
+  savedCount?: number;
+  recipesPartial?: boolean;
+  savedPartial?: boolean;
   showBackrooms?: boolean;
   onChange: (tab: TabKey) => void;
 }) {
@@ -70,6 +74,7 @@ export default function NavigationTabs({
           {count !== undefined && (
             <span className="rounded-full bg-[var(--theme-surface-alt)] px-2 py-0.5 text-xs font-normal tabular-nums text-[var(--theme-text-muted)]">
               {count}
+              {(key === 'recipes' ? recipesPartial : savedPartial) ? '+' : ''}
             </span>
           )}
           {key === 'saved' && (

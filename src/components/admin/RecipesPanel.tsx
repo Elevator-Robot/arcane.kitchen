@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRightLeft,
@@ -15,6 +15,13 @@ import {
 } from '../../utils/adminConsole';
 import { MERLIN_PALETTE } from '../../theme/merlinPalette';
 import type { AdminRecipe, AdminUserProfile } from './types';
+import { client } from '../../dataClient';
+import {
+  browseCollection,
+  hasBrowseApi,
+  mergeCollectionRows,
+} from '../../utils/browseCollection';
+import CollectionContinuation from '../CollectionContinuation';
 
 const monogramColor = (key: string) => {
   let hash = 0;
@@ -68,6 +75,69 @@ export default function RecipesPanel({
     useState<AdminUserProfile | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [candidateRows, setCandidateRows] = useState<AdminUserProfile[]>([]);
+  const [candidateToken, setCandidateToken] = useState<string | null>(null);
+  const [candidateLoading, setCandidateLoading] = useState(false);
+  const [candidateError, setCandidateError] = useState('');
+  const candidateRequest = useRef(0);
+  const candidateMoreInFlight = useRef(false);
+  const candidateTokens = useRef(new Set<string>());
+  const loadCandidates = useCallback(
+    async (nextToken?: string) => {
+      if (
+        !transferFor ||
+        !hasBrowseApi(client) ||
+        (nextToken && candidateMoreInFlight.current)
+      )
+        return;
+      candidateMoreInFlight.current = Boolean(nextToken);
+      const revision = ++candidateRequest.current;
+      setCandidateLoading(true);
+      setCandidateError('');
+      try {
+        const page = await browseCollection(client, {
+          collection: 'adminUsers',
+          query: transferQuery,
+          limit: 20,
+          ...(nextToken ? { nextToken } : {}),
+        });
+        if (revision !== candidateRequest.current) return;
+        if (!nextToken) candidateTokens.current.clear();
+        if (page.nextToken && candidateTokens.current.has(page.nextToken))
+          throw new Error('The cook cursor repeated.');
+        if (page.nextToken) candidateTokens.current.add(page.nextToken);
+        setCandidateRows((old) =>
+          mergeCollectionRows(
+            nextToken ? old : [],
+            page.items as AdminUserProfile[]
+          )
+        );
+        setCandidateToken(page.nextToken);
+      } catch (error) {
+        console.error('Could not load transfer destinations:', error);
+        if (revision === candidateRequest.current)
+          setCandidateError('Cooks could not be loaded. Please try again.');
+      } finally {
+        if (revision === candidateRequest.current) {
+          setCandidateLoading(false);
+          candidateMoreInFlight.current = false;
+        }
+      }
+    },
+    [transferFor, transferQuery]
+  );
+  useEffect(() => {
+    if (!hasBrowseApi(client)) return;
+    candidateRequest.current += 1;
+    candidateMoreInFlight.current = false;
+    setCandidateRows([]);
+    setCandidateToken(null);
+    const timer = setTimeout(() => void loadCandidates(), 250);
+    return () => {
+      clearTimeout(timer);
+      candidateRequest.current += 1;
+    };
+  }, [loadCandidates]);
 
   const ownerById = useMemo(
     () => new Map(users.map((user) => [user.userId, user])),
@@ -83,7 +153,7 @@ export default function RecipesPanel({
 
   const transferCandidates = useMemo(() => {
     const recipe = recipes.find((entry) => entry.id === transferFor);
-    return users.filter((user) => {
+    return (hasBrowseApi(client) ? candidateRows : users).filter((user) => {
       if (user.userId === recipe?.ownerId) return false;
       const moderation = userModerationStatus(user);
       if (moderation === 'Banned' || moderation === 'Deleted') return false;
@@ -95,7 +165,7 @@ export default function RecipesPanel({
         user.userId
       );
     });
-  }, [users, transferQuery, transferFor, recipes]);
+  }, [users, candidateRows, transferQuery, transferFor, recipes]);
 
   const busy = pendingUserAction !== null;
 
@@ -385,7 +455,9 @@ export default function RecipesPanel({
                             backgroundColor: monogramColor(user.userId),
                           }}
                         >
-                          {user.displayName.charAt(0).toUpperCase()}
+                          {(user.displayName || user.username || 'C')
+                            .charAt(0)
+                            .toUpperCase()}
                         </span>
                         <span className="min-w-0">
                           <span className="block truncate font-semibold">
@@ -404,14 +476,49 @@ export default function RecipesPanel({
                       </button>
                     </li>
                   ))}
-                  {!transferCandidates.length && (
-                    <li className="px-3 py-4 text-center text-sm text-[var(--theme-text-muted)]">
-                      {transferQuery
-                        ? 'No cooks match that search.'
-                        : 'No other eligible accounts.'}
-                    </li>
-                  )}
+                  {!transferCandidates.length &&
+                    !candidateLoading &&
+                    !candidateToken &&
+                    !candidateError && (
+                      <li className="px-3 py-4 text-center text-sm text-[var(--theme-text-muted)]">
+                        {transferQuery
+                          ? 'No cooks match that search.'
+                          : 'No other eligible accounts.'}
+                      </li>
+                    )}
                 </ul>
+                {candidateLoading && (
+                  <p
+                    role="status"
+                    className="mt-3 text-sm text-[var(--theme-text-muted)]"
+                  >
+                    Loading cooks…
+                  </p>
+                )}
+                {candidateError && (
+                  <div
+                    role="alert"
+                    className="mt-3 text-sm text-[var(--theme-error)]"
+                  >
+                    {candidateError}{' '}
+                    <button
+                      type="button"
+                      className="ak-button-secondary rounded-lg px-3 py-2"
+                      onClick={() => void loadCandidates()}
+                    >
+                      Try again
+                    </button>
+                  </div>
+                )}
+                <CollectionContinuation
+                  loading={candidateLoading}
+                  hasMore={Boolean(candidateToken)}
+                  onMore={() => {
+                    if (candidateToken) void loadCandidates(candidateToken);
+                  }}
+                  label="Load more cooks"
+                  empty={!transferCandidates.length}
+                />
                 <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
                   <button
                     type="button"

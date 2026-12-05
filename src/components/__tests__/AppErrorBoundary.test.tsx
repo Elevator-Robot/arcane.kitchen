@@ -13,15 +13,11 @@ describe('application error recovery', () => {
         <BrokenScreen />
       </AppErrorBoundary>
     );
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'Our kitchen magic went a little sideways.'
-    );
+    expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong');
     expect(
       screen.getByRole('img', { name: /Two cats in witch hats/ })
     ).toHaveAttribute('src', '/images/catwitch.webp');
-    expect(
-      screen.getByRole('button', { name: 'Reload kitchen' })
-    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
     expect(
       screen.getByRole('link', { name: 'Back to recipes' })
     ).toHaveAttribute('href', '/discover');

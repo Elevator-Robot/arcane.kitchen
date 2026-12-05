@@ -1,0 +1,33 @@
+/* Self-hosted OFL fonts: no third-party requests during startup or offline use. */
+@font-face {
+  font-family: Almendra;
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('@fontsource/almendra/files/almendra-latin-400-normal.woff2')
+    format('woff2');
+}
+@font-face {
+  font-family: Almendra;
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('@fontsource/almendra/files/almendra-latin-700-normal.woff2')
+    format('woff2');
+}
+@font-face {
+  font-family: Fraunces;
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('@fontsource-variable/fraunces/files/fraunces-latin-standard-normal.woff2')
+    format('woff2');
+}
+@font-face {
+  font-family: Nunito;
+  font-style: normal;
+  font-weight: 200 1000;
+  font-display: swap;
+  src: url('@fontsource-variable/nunito/files/nunito-latin-wght-normal.woff2')
+    format('woff2');
+}

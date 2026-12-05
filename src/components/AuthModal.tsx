@@ -5,18 +5,14 @@ import AccessibleDialog from './AccessibleDialog';
 
 export function AuthIntro() {
   const { route } = useAuthenticator((context) => [context.route]);
-  if (route !== 'signIn' && route !== 'confirmSignUp') {
+  if (route !== 'signIn') {
     return null;
   }
   return (
     <header className="ak-auth-intro">
-      {route === 'signIn' ? (
-        <h2 className="ak-auth-wordmark">
-          <span>Arcane</span> Kitchen
-        </h2>
-      ) : (
-        <h2 className="text-3xl leading-tight">Check your inbox.</h2>
-      )}
+      <h2 className="ak-auth-wordmark">
+        <span>Arcane</span> Kitchen
+      </h2>
     </header>
   );
 }

@@ -9,7 +9,7 @@ export const MERLIN_PALETTE = [
   '#1e40af', // midnight blue
   '#a21caf', // plum magic
   '#3730a3', // indigo night
-  '#0891b2', // frost teal
+  '#0b728a', // frost teal — AA contrast with white text
   '#5b21a7', // deep violet
   '#155e75', // dark teal
 ] as const;

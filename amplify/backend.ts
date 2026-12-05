@@ -3,6 +3,8 @@ import { auth } from './auth/resource';
 import { data, listAdminUsers } from './data/resource';
 import { storage } from './storage/resource';
 import { adminActions } from './functions/admin-actions/resource';
+import { browseCollections } from './functions/browse-collections/resource';
+import { addPaginationIndexes } from './paginationIndexes';
 import { Aspects, CfnResource, Tags, CfnOutput } from 'aws-cdk-lib';
 import { Effect, PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { Function as LambdaFunction } from 'aws-cdk-lib/aws-lambda';
@@ -20,7 +22,60 @@ const backend = defineBackend({
   storage,
   adminActions,
   listAdminUsers,
+  browseCollections,
 });
+
+// Amplify's custom table manager applies GSI changes sequentially, waiting for
+// ACTIVE between updates. Do not replace these resources with new tables.
+const browseLambda = backend.browseCollections.resources
+  .lambda as LambdaFunction;
+for (const model of [
+  'Recipe',
+  'Favorite',
+  'Comment',
+  'AdminAuditLog',
+] as const) {
+  const resource = backend.data.stack.node
+    .findAll()
+    .find(
+      (node) =>
+        node instanceof CfnResource &&
+        node.cfnResourceType === 'Custom::AmplifyDynamoDBTable' &&
+        node.node.path.split('/').includes(model)
+    );
+  if (!(resource instanceof CfnResource))
+    throw new Error(
+      `Cannot find the existing ${model} table for pagination indexes.`
+    );
+  addPaginationIndexes(resource, model);
+}
+for (const model of [
+  'Recipe',
+  'Favorite',
+  'Comment',
+  'UserProfile',
+  'AdminAuditLog',
+] as const) {
+  const table = backend.data.resources.tables[model];
+  table.grantReadData(browseLambda);
+  browseLambda.addToRolePolicy(
+    new PolicyStatement({
+      actions: ['dynamodb:Query'],
+      resources: [`${table.tableArn}/index/*`],
+    })
+  );
+  browseLambda.addEnvironment(`${model.toUpperCase()}_TABLE`, table.tableName);
+}
+browseLambda.addEnvironment(
+  'USER_POOL_ID',
+  backend.auth.resources.userPool.userPoolId
+);
+browseLambda.addToRolePolicy(
+  new PolicyStatement({
+    actions: ['cognito-idp:ListUsers'],
+    resources: [backend.auth.resources.userPool.userPoolArn],
+  })
+);
 
 backend.adminActions.resources.lambda.addToRolePolicy(
   new PolicyStatement({

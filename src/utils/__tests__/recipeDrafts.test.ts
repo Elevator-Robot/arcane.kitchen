@@ -6,6 +6,7 @@ import {
   listRecipeDrafts,
   loadRecipeDraftsForOwner,
   saveRecipeDraft,
+  checkpointRecipeDraft,
 } from '../recipeDrafts';
 
 describe('local recipe draft integrity', () => {
@@ -48,6 +49,25 @@ describe('local recipe draft integrity', () => {
     await save('fallback');
     vi.stubGlobal('indexedDB', factory);
     expect((await loadRecipeDraftsForOwner('cook'))[0].id).toBe('fallback');
+  });
+
+  it('restores a synchronous pagehide checkpoint even in the same clock tick as IndexedDB', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      await save('bread');
+      checkpointRecipeDraft({
+        ownerId: 'cook',
+        draftId: 'bread',
+        draft: { ...EMPTY_RECIPE_DRAFT, name: 'Latest keystroke' },
+      });
+      const records = await loadRecipeDraftsForOwner('cook');
+      expect(records).toHaveLength(1);
+      expect(records[0].draft.name).toBe('Latest keystroke');
+      await deleteRecipeDraft('cook', 'bread');
+      expect(await loadRecipeDraftsForOwner('cook')).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('does not discard a valid fallback draft because a different row is malformed', async () => {

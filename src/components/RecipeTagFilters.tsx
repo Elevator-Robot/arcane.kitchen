@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import Button from './ui/Button';
 
 type Props = {
@@ -16,6 +16,7 @@ export default function RecipeTagFilters({
 }: Props) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
+  const listRef = useRef<HTMLDivElement>(null);
   if (!tags.length) return null;
   const visible = expanded
     ? tags
@@ -34,7 +35,11 @@ export default function RecipeTagFilters({
       <p id={`${id}-hint`} className="sr-only">
         Select one or more tags. Recipes must match every selected tag.
       </p>
-      <div id={id} className="ak-tag-list flex flex-wrap gap-2 p-1">
+      <div
+        ref={listRef}
+        id={id}
+        className="ak-tag-list flex flex-wrap gap-2 p-1"
+      >
         {visible.map(({ label, count }) => {
           const color = selected.get(label.toLowerCase());
           const active = selected.has(label.toLowerCase());
@@ -80,7 +85,10 @@ export default function RecipeTagFilters({
               variant="ghost"
               size="sm"
               aria-label="Clear tag filters"
-              onClick={onClear}
+              onClick={() => {
+                onClear();
+                listRef.current?.querySelector('button')?.focus();
+              }}
               className="text-xs"
             >
               Clear tags

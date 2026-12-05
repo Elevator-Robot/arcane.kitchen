@@ -8,16 +8,14 @@ export function AppErrorFallback() {
       <div className="ak-page-rail ak-workspace">
         <section role="alert" className="ak-panel w-full p-6 sm:p-8">
           <ErrorArtwork />
-          <h1 className="text-2xl">
-            Our kitchen magic went a little sideways.
-          </h1>
+          <h1 className="text-2xl">Something went wrong</h1>
           <p className="mt-3 text-sm leading-6 text-[var(--theme-text-muted)]">
-            We couldn't open the kitchen. Please try reloading, or head back to
+            We couldn't load this page. Please try reloading, or return to
             recipes.
           </p>
           <div className="mt-6 flex flex-wrap justify-center gap-3">
             <Button type="button" onClick={() => window.location.reload()}>
-              Reload kitchen
+              Reload
             </Button>
             <a
               href="/discover"

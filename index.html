@@ -12,16 +12,8 @@
     <!-- Apple Touch Icon -->
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 
-    <!-- Google Fonts -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Almendra:wght@400;700&family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Nunito:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
-
     <!-- PWA Meta Tags -->
-    <meta name="theme-color" content="#d97706" />
+    <meta name="theme-color" content="#70508a" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta
@@ -30,18 +22,35 @@
     />
     <meta name="apple-mobile-web-app-title" content="Arcane Kitchen" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Arcane Kitchen - Where Culinary Magic Meets Ancient Wisdom</title>
+    <title>Arcane Kitchen</title>
     <meta
       name="description"
-      content="Explore the Emporium, Arcane Kitchen’s community recipe archive. Share your recipes, collect favorites, and preserve the traditions of your kitchen."
-    />
-    <meta
-      name="keywords"
-      content="recipes, cooking, magical, mystical, AI chef, culinary arts, kitchen witch, enchanted cooking"
+      content="Find, save, and share recipes. Browse the Emporium or publish your own."
     />
   </head>
   <body class="m-0 font-sans">
-    <div id="root"></div>
+    <div id="root">
+      <div
+        role="status"
+        style="
+          padding: 15vh 24px;
+          text-align: center;
+          font-family: system-ui, sans-serif;
+          color: #302d35;
+        "
+      >
+        <p
+          style="
+            font:
+              32px Georgia,
+              serif;
+          "
+        >
+          Arcane Kitchen
+        </p>
+        <p>Loading Arcane Kitchen…</p>
+      </div>
+    </div>
     <section
       id="startup-error"
       hidden
@@ -61,7 +70,7 @@
         alt="Two cats in witch hats and glasses. Caption: Don't be fooled by our glasses, we dumb as hell."
         style="width: 100%; height: auto; border-radius: 20px"
       />
-      <h1>Our kitchen magic went a little sideways.</h1>
+      <h1>Unable to load Arcane Kitchen</h1>
       <p>We couldn't load the website. Check your connection and try again.</p>
       <button
         type="button"
@@ -76,12 +85,13 @@
           cursor: pointer;
         "
       >
-        Reload kitchen
+        Reload
       </button>
     </section>
     <script>
       function showStartupError() {
-        if (!document.getElementById('root').hasChildNodes()) {
+        if (!document.getElementById('root').dataset.ready) {
+          document.getElementById('root').hidden = true;
           document.getElementById('startup-error').hidden = false;
         }
       }
@@ -96,6 +106,11 @@
       window.addEventListener('unhandledrejection', showStartupError);
     </script>
     <noscript>
+      <style>
+        #root {
+          display: none;
+        }
+      </style>
       <section
         style="
           max-width: 480px;
@@ -112,7 +127,7 @@
           alt="Two cats wearing witch hats and glasses"
           style="width: 100%; height: auto; border-radius: 20px"
         />
-        <h1>The kitchen needs JavaScript</h1>
+        <h1>JavaScript required</h1>
         <p>
           Enable JavaScript in your browser, then reload to discover recipes.
         </p>

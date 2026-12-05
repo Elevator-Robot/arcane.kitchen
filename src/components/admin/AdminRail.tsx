@@ -13,10 +13,12 @@ export default function AdminRail({
   active,
   counts,
   onSelect,
+  disabled = false,
 }: {
   active: AdminTab;
   counts: Partial<Record<AdminTab, number>>;
   onSelect: (tab: AdminTab) => void;
+  disabled?: boolean;
 }) {
   const [activeColor, setActiveColor] = useState(randomMerlinColor);
   const items: {
@@ -54,6 +56,7 @@ export default function AdminRail({
           <button
             key={id}
             type="button"
+            disabled={disabled}
             aria-label={name}
             aria-pressed={isActive}
             onClick={() => {
@@ -72,6 +75,9 @@ export default function AdminRail({
             }`}
           >
             <Icon className="h-5 w-5" aria-hidden="true" />
+            <span className="ak-admin-mobile-label">
+              {label === 'Activity log' ? 'Activity' : label}
+            </span>
             <span
               role="tooltip"
               aria-hidden="true"

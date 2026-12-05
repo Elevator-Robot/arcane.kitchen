@@ -31,7 +31,7 @@ export default function RecipeImage({
       <span className="ak-recipe-placeholder-seal">
         <CookingPot aria-hidden="true" />
       </span>
-      <span className="ak-eyebrow">From the kitchen</span>
+      <span className="ak-eyebrow">No photo</span>
       <span className="ak-placeholder-rule" aria-hidden="true">
         ✧
       </span>
