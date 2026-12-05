@@ -30,6 +30,8 @@ jobs:
             command: npm run build
           - check: Backend types
             command: npm run check:backend
+          - check: Backend synthesis
+            command: npm run check:backend:synth
           - check: Production dependency audit
             command: npm audit --omit=dev
 

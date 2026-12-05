@@ -8,7 +8,12 @@ export const storage = defineStorage({
       allow.authenticated.to(['get', 'list']),
       allow.groups(['Admins']).to(['get', 'list', 'write', 'delete']),
     ],
-    'recipe-images/{entity_id}/*': [
+    // An entity-scoped path cannot sit below another Amplify access path.
+    // Keep legacy photos readable without reopening shared write permissions.
+    'recipe-uploads/{entity_id}/*': [
+      allow.guest.to(['get']),
+      allow.authenticated.to(['get', 'list']),
+      allow.groups(['Admins']).to(['get', 'list', 'write', 'delete']),
       allow.entity('identity').to(['write', 'delete']),
     ],
   }),

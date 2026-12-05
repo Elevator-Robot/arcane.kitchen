@@ -74,7 +74,9 @@ npm run destroy:sandbox
 
 - Production deploys run through Amplify Hosting using `amplify.yml`.
 - `amplify_outputs.json` is generated during deploy and used by the frontend at runtime.
+- Hosting uses Node.js 24 and one locked `npm ci` install; only npm downloads are cached.
 - The ingredient-storage and authorization changes require a coordinated backend/frontend deployment. Existing recipes need no backfill; old frontend tabs must reload. See [review and rollout notes](docs/repository-review.md).
+- New owner-scoped photo uploads use `recipe-uploads/`; existing `recipe-images/` keys remain readable. The disjoint roots satisfy Amplify's storage access-path validation.
 
 ## Verification
 
@@ -82,6 +84,7 @@ npm run destroy:sandbox
 npm run lint:strict
 npm run test:run
 npm run check:backend
+npm run check:backend:synth
 node --test scripts/resolve-ampx-entry.test.cjs scripts/migrate-aws-account.test.cjs
 python3 -m unittest discover -s scripts/notifications -p 'test_*.py' -v
 npm run build
@@ -90,6 +93,7 @@ npm audit --omit=dev
 
 The review's fixed findings, performance measurements, and remaining risks are in
 [`docs/repository-review.md`](docs/repository-review.md).
+The backend synthesis check uses dummy context and no AWS credentials; it does not deploy.
 
 ## Contributing
 

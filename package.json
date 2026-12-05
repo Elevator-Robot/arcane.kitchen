@@ -7,6 +7,7 @@
     "dev": "vite --debug",
     "build": "tsc && vite build",
     "check:backend": "tsc --noEmit -p amplify/tsconfig.json",
+    "check:backend:synth": "node scripts/check-backend-synthesis.mjs",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives",
     "lint:fix": "eslint . --ext ts,tsx --fix",
     "lint:strict": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",

@@ -80,6 +80,7 @@ Authentication submission:
 ## Hosting And Image Fallbacks
 
 - Amplify Hosting serves client-side routes through the SPA rewrite in `amplify.yml`; direct `/discover` and `/discover/` visits must resolve to `index.html`.
+- Hosting selects Node.js 24 and installs once with `npm ci`; cache npm downloads (`.npm/`), not `node_modules`. The frontend reuses the backend phase's locked install.
 - Profile and recipe cards use local/inline fallbacks for missing images and must not reference nonexistent `/api/placeholder/*` endpoints.
 
 ## Cognito Hosted-UI Domains
@@ -251,11 +252,12 @@ Authentication submission:
 - The admin Users tab reads all Cognito users through the admin-authorized `listAdminUsers` query; `UserProfile` remains the source for app profile and moderation metadata.
 - The `Admins` Cognito group uses a separate identity-pool role, so admin recipe-image uploads require an explicit `Admins` storage rule in addition to the authenticated rule.
 - Moderation metadata is writable only by admins (plus the privileged backend resource), not record owners. Admin Cognito policies are scoped to the application's pool; handlers use SDK v3 on Node.js 22. Moderation follows every page with bounded write concurrency; transfers validate destination status, use conditional writes, and report failed compensation honestly.
-- New photo uploads use `recipe-images/{identityId}/…`; ordinary members can write/delete only their own identity prefix. Existing flat image keys remain publicly readable but admin-write-only.
+- New photo uploads use `recipe-uploads/{identityId}/…`; ordinary members can write/delete only their own identity prefix. Existing `recipe-images/*` keys remain publicly readable but admin-write-only. Keep these roots disjoint: Amplify rejects a broad rule that is a prefix of an `{entity_id}` rule.
 
 ## Agent checklist for every PR
 
-- `.github/workflows/pr-checks.yml` runs independent Lint, Unit tests, CLI tests, Build, Backend types, and Production dependency audit checks. CI uses Node.js 24, `npm ci`, an npm download cache, read-only repository access, and per-PR cancellation; it needs no AWS credentials or generated outputs.
+- `.github/workflows/pr-checks.yml` runs independent Lint, Unit tests, CLI tests, Build, Backend types, Backend synthesis, and Production dependency audit checks. CI uses Node.js 24, `npm ci`, an npm download cache, read-only repository access, and per-PR cancellation; it needs no AWS credentials or generated outputs.
+- `npm run check:backend:synth` synthesizes the actual backend with a fabricated account/context and temporary outputs. Its child process strips AWS/deployment environment variables, uses empty AWS config/credential files, and disables metadata credentials. It validates storage rules, bundling, and stack wiring without deploying or reading AWS; TypeScript/schema-shape tests alone cannot catch those errors.
 - Vitest runs frontend tests plus `amplify/**/*.test.ts` (backend tests use the Node environment and mocked services). `npm run check:backend` checks backend types without deployment. Run the Node CLI tests separately.
 - Validate dependency updates with a clean `npm ci` using CI's Node/npm versions, not only an existing `node_modules`. Amplify bundles nested dependencies; incomplete OpenTelemetry/CDK lock entries can pass local tests but fail every CI job during installation.
 - Vite 7 requires Node.js 20.19+ or 22.12+; Node.js 24 is recommended. Sign-in forms and Backrooms are lazy-loaded. `aws-sdk` v2 remains dev-only for the migration CLI; deployed handlers use v3. The Handlebars override patches Amplify's pinned generator dependency.
