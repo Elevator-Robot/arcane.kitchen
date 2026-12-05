@@ -608,7 +608,7 @@ const getRecipeImagePath = (file: File, identityId: string) => {
       ? crypto.randomUUID()
       : `${Date.now()}`;
 
-  return `recipe-images/${identityId}/${id}.${extension}`;
+  return `recipe-uploads/${identityId}/${id}.${extension}`;
 };
 
 const hasStorageConfig = () =>

@@ -41,6 +41,21 @@
 
 ## Deployment and compatibility
 
+### Deployment synthesis correction
+
+- A local synthesis of merged PR #118 reproduced
+  `InvalidStorageAccessPathError`: `recipe-images/*` cannot be a prefix of
+  `recipe-images/{entity_id}/*`. Type checks and schema-only tests did not instantiate
+  the storage construct.
+- Owner-scoped uploads now use the disjoint `recipe-uploads/{entity_id}/*` rule;
+  legacy `recipe-images/*` reads and admin management remain available. No existing
+  image keys need to be rewritten.
+- CI now runs `npm run check:backend:synth` against the full backend with dummy
+  context and credentials disabled. This is an offline compile/assembly check,
+  not a deployed integration test.
+- Amplify Hosting selects Node.js 24, installs once with `npm ci`, and caches npm
+  downloads rather than reusing a potentially stale `node_modules` tree.
+
 1. Use Node.js 24 for development/CI; Vite 7 requires 20.19+ or 22.12+.
 2. Deploy the updated Amplify data/storage/function definitions and regenerate
    outputs together with the frontend. Review the infrastructure diff first.
@@ -102,6 +117,7 @@
 npm run lint:strict
 npm run test:run
 npm run check:backend
+npm run check:backend:synth
 node --test scripts/resolve-ampx-entry.test.cjs scripts/migrate-aws-account.test.cjs
 python3 -m unittest discover -s scripts/notifications -p 'test_*.py' -v
 npm run build

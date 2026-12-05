@@ -1181,7 +1181,7 @@ describe('RecipeBuilder Component', () => {
     const path = mockRecipeUploadData.mock.calls[0][0].path({
       identityId: 'identity-123',
     });
-    expect(path).toMatch(/^recipe-images\/identity-123\/[^/]+\.png$/);
+    expect(path).toMatch(/^recipe-uploads\/identity-123\/[^/]+\.png$/);
     await waitFor(() => expect(mockRecipeCreate).toHaveBeenCalled());
     expect(JSON.parse(mockRecipeCreate.mock.calls[0][0].ingredients)).toEqual([
       { name: 'Flour', amount: '', unit: '' },

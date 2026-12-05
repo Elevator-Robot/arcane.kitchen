@@ -179,6 +179,7 @@ pyrightconfig.json
 # Serverless directories
 .serverless
 node_modules
+.npm/
 
 
 
