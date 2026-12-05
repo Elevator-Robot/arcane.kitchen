@@ -257,6 +257,7 @@ Authentication submission:
 
 - `.github/workflows/pr-checks.yml` runs independent Lint, Unit tests, CLI tests, Build, Backend types, and Production dependency audit checks. CI uses Node.js 24, `npm ci`, an npm download cache, read-only repository access, and per-PR cancellation; it needs no AWS credentials or generated outputs.
 - Vitest runs frontend tests plus `amplify/**/*.test.ts` (backend tests use the Node environment and mocked services). `npm run check:backend` checks backend types without deployment. Run the Node CLI tests separately.
+- Validate dependency updates with a clean `npm ci` using CI's Node/npm versions, not only an existing `node_modules`. Amplify bundles nested dependencies; incomplete OpenTelemetry/CDK lock entries can pass local tests but fail every CI job during installation.
 - Vite 7 requires Node.js 20.19+ or 22.12+; Node.js 24 is recommended. Sign-in forms and Backrooms are lazy-loaded. `aws-sdk` v2 remains dev-only for the migration CLI; deployed handlers use v3. The Handlebars override patches Amplify's pinned generator dependency.
 - `docs/repository-review.md` records fixed findings, measured bundle changes, deployment requirements, and outstanding backend-enforcement/toolchain risks. A clean production audit does not imply a clean development-toolchain audit.
 

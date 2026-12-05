@@ -87,6 +87,10 @@
 
 ## Verification
 
+- PR #118's first CI run exposed missing bundled OpenTelemetry/CDK lock entries:
+  all six jobs stopped at `npm ci`, before running their checks. The lockfile was
+  repaired from a clean directory using CI's Node.js 24.22.3 / npm 11.19.1.
+  Validate future lockfile changes with a clean install, not an existing dependency tree.
 - Passed: **198** frontend/backend tests, **15** CLI tests, **14** notification
   tests, strict lint (zero warnings), backend types, production build, and
   `git diff --check`.
