@@ -18,7 +18,6 @@ export default function StartupLoading() {
       aria-label="Opening Arcane Kitchen"
     >
       <div className="ak-page-rail ak-startup-content">
-        <p className="ak-startup-eyebrow">Recipes kept. Stories shared.</p>
         <h1 className="ak-startup-title">Arcane Kitchen</h1>
         <div className="ak-startup-illustration" aria-hidden="true">
           <svg viewBox="0 0 320 260" fill="none" focusable="false">
@@ -104,14 +103,13 @@ export default function StartupLoading() {
           </svg>
         </div>
         <div role="status" aria-live="polite" className="ak-startup-status">
-          <p>Preparing your kitchen…</p>
+          <p>Loading Arcane Kitchen…</p>
           <span className="ak-startup-dots" aria-hidden="true">
             <i />
             <i />
             <i />
           </span>
         </div>
-        <p className="ak-startup-caption">A place for recipes worth keeping.</p>
         {slow && (
           <div className="ak-startup-recovery">
             <p role="status">
@@ -122,7 +120,7 @@ export default function StartupLoading() {
               variant="secondary"
               onClick={() => window.location.reload()}
             >
-              Reload kitchen
+              Reload
             </Button>
           </div>
         )}

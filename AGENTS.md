@@ -32,7 +32,7 @@ Recipe identity fields:
 
 Ingredient storage:
 
-- New publishes and edits store `{ name, amount, unit }[]` as JSON in `Recipe.ingredients`, atomically with the recipe. `src/utils/recipeIngredients.ts` reads that field first and paginates legacy joins only when it is null.
+- New publishes and edits store `{ name, amount, unit }[]` as JSON in `Recipe.ingredients`, atomically with the recipe. `src/utils/recipeIngredients.ts` reads that field first; null uses the `recipeIngredientsByRecipe` index with four concurrent ingredient reads. Scan fallbacks exist only for old unit-test mocks.
 - Legacy `Ingredient`/`RecipeIngredient` records remain readable but are writable only by admins. Deploy the schema and regenerate outputs together with the frontend; old frontend tabs must reload before editing.
 
 UserProfile login reconciliation:
@@ -48,7 +48,18 @@ Authentication submission:
 
 ## Local Preview
 
-- Local previews can set `VITE_MOCK_PREVIEW=true` in ignored `.env.local`. The preview strip switches between guests, a fictional Rowan account, and an admin preview. Demo model writes persist for the current tab in `arcaneKitchen.previewData.v1` sessionStorage and restore on reload; login reconciles the restored profile before displaying it. `src/dataClient.ts` loads fixtures before mounting the app. Production builds and normal tests exclude preview mode; no Amplify outputs are needed locally. Fixtures and photography credits live in `src/preview/`.
+- Local previews can set `VITE_MOCK_PREVIEW=true` in ignored `.env.local`. The strip switches fictional guest/member/admin roles; Preview sign-in opens native authentication forms backed by local services, not Cognito. Model writes persist in tab-local `arcaneKitchen.previewData.v1`; login reconciles the restored profile. `src/dataClient.ts` loads fixtures before mounting. Production excludes previews; no Amplify outputs are needed locally. Fixtures/credits live in `src/preview/`.
+
+## Release Review And Pagination
+
+- Use plain functional copy, not promotional slogans. Almendra, Fraunces, and Nunito are self-hosted; distributed OFL notices are in `public/licenses/fonts.txt`.
+- Production browsing requires `browseCollection`. `src/utils/browseCollection.ts` makes one cursor request per action; eager legacy-client paths are restricted to unit-test mocks. Sparse pages retain continuation, partial totals use `+`/“loaded,” and unavailable totals show `—`, not zero.
+- `amplify/functions/browse-collections/handler.ts` checks session-derived owner/admin access. Public feeds hide moderated records/authors; replies validate their recipe and visible root. Public payloads use field allowlists. Native model visibility/ban enforcement remains a separate open risk.
+- `amplify/paginationIndexes.ts` extends existing Amplify custom tables, preserving schema indexes. Chronological browsing depends on valid `createdAt` and `__typename`; verify legacy/imported rows and ACTIVE indexes before promoting the coordinated backend/frontend deployment. See `docs/public-release-review.md`.
+- Community/profile/saved recipes load 24 at a time; Backrooms loads ten-row server pages. Comments load five roots, replies ten at a time; transfer and pin selectors paginate independently. Duplicate validation and explicit author renames stream owner-index pages; login does not scan recipes.
+- `AccessibleDialog` isolates background siblings with reference-counted inert locks, contains/restores focus, locks body scrolling, and keeps Escape working after native form transitions. Nested dialogs must preserve the underlying modal.
+- The editor requires a name, photo, ingredient, and method step. Image reads validate decoding and a 10 MB limit; failed reads retain the previous photo. Discard requires confirmation; editing another recipe cannot overwrite unfinished work. Pagehide/unmount checkpoints protect the debounce; storage quota failures remain possible.
+- `npm run test:browser` runs fictional loopback Playwright/axe journeys at 1440, 1024, 768, 390, and 320px, blocks external requests, and captures screenshots. CI uploads reports/traces; local Chromium can use `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium`. These are not deployed-service or real Safari tests.
 
 ## Culinary Guild UI
 
@@ -56,8 +67,9 @@ Authentication submission:
 - `PageBanner` owns every page/profile artwork frame: the shared rail width, 200px height (180px below 640px), shared padding/title size/crop, and borderless 12px corners. Profile collections and Backrooms keep the same banner dimensions. The editor banner spans both desktop panes.
 - Emporium remains search-first. Its community sidebar shows an admin-selected featured recipe and a concise Community cooks section with real recipe authors, loaded recipe totals, and profile links. A plain saved-collection/sign-in link sits below the cook list. The desktop feed uses three columns where space permits; phones use one.
 - Feed, featured, and profile card photos share exact grid-track dimensions and the `ak-recipe-media` 16:10 frame. Profiles use four/three/two/one fixed columns at the shared desktop/tablet/phone breakpoints; short collections retain the same card width. Editor photos and admin thumbnails share the crop ratio. `RecipeImage` supplies a local CookingPot fallback; `CookAvatar` handles portraits and `formatRecipeTime()` formats stored `HH:mm` durations.
+- Emporium cards share five CSS subgrid tracks: photo, attribution, title, description, and the bottom time/save footer. Owner-only Edit/Delete controls overlay the photo's top-right corner; they never add a content row or move metadata, including during delete confirmation.
 - `RecipeCookingGuide` always shows ingredient/step checkboxes and the step-completion bar for members and guests, with no start/stop/reset panel. Checks are reversible and persist for the current tab in `sessionStorage`, scoped to the recipe and its current ingredients/instructions. Guest ingredient reads use `identityPool` authorization.
-- `RecipeReadiness` links to the editor's name/photo/ingredients/method sections and shows real completeness. Existing publish validation remains authoritative.
+- `RecipeReadiness` is an untitled three-section rail: Essentials (name/photo), Ingredients, and Method. Connected downward arrows and shared CSS subgrid rows align its desktop markers with the actual form headings, including disclosure/field resizing; small screens use a compact vertical list. All sections remain editable, current/completed states are distinct, and field jumps respect reduced motion. Publish validation remains authoritative.
 - Profiles keep recipes in a full-width shared grid. A pinned recipe appears first with a small Pinned recipe badge and the same image size. The note, sign, familiar, and quest placeholders live in one downward-expanding `ChefNote` disclosure, closed by default. It remembers each cook's expansion state for the current tab; collapsed content is inert, and portrait dialogs remain independent. Sign/familiar artwork shares matching 3:2 frames and matching picker dimensions.
 - Emporium search, tag selections/colors, author selection, and sort order persist for the current tab through `src/utils/discoverPreferences.ts`, including refresh. UI preference storage failures fall back to usable in-memory state.
 - See `docs/ui-design.md` for the design rationale and verification workflow.
@@ -75,6 +87,7 @@ Authentication submission:
 
 - Workspace first paint comes from the current URL, never the previous tab in localStorage. Cached/resolved profiles remain mounted during background revalidation; uncached routes use `ProfileSkeleton`, and profile recipe skeletons appear only on the initial feed load.
 - Profile routes track the requested sanitized username independently from the resolved profile record, so loading or failed `/u/:username` lookups cannot fall through to the signed-in user's profile.
+- Failed profile lookups offer Retry profile and preserve matching cached content; only successful empty lookups say Profile not found.
 - A profile route renders the private profile only when its requested username matches the signed-in user's username; unresolved routes render a loading or not-found state.
 
 ## Hosting And Image Fallbacks
@@ -93,10 +106,11 @@ Authentication submission:
 
 - Save counts ("hearts") are DERIVED from the `Favorite` records, not a stored counter: the count on a recipe is the number of `Favorite` rows whose `recipeId` matches it — i.e. how many people currently have it saved.
 - To make this queryable, `Favorite` authorization includes `read` for authenticated users and guests (in addition to the owner write via `ownerDefinedIn('userId')`).
-- `RecipeBuilder.tsx` paginates `Favorite.list` once for both counts and the current account's saved collection. Membership toggles optimistically; counts update after backend success. Deletes use actual stored IDs, including legacy records.
+- `RecipeBuilder.tsx` requests indexed save statistics for displayed recipe IDs; only the viewer's stored favorite IDs are returned. Saved collections have their own user-index cursor. Membership toggles optimistically; counts change after backend success. Deletes use actual IDs, including legacy records.
 - Favorites never import or write the old unscoped localStorage cache. Account changes clear private membership and discard stale responses.
-- The save-count load falls back from `userPool` to `identityPool` auth (same pattern as the recipe feed) so guests get real counts too; `Favorite.list` with no `authMode` fails for guests.
+- Guests use explicit `identityPool` auth for browse/statistics requests; members use `userPool`. Failed statistics offer Retry save counts and disable unknown membership writes rather than showing false zeroes.
 - Card previews, the expanded view, and the Profile page (published + saved card counts) all read from `recipeSaves`; clicking the heart toggles the save (the heart was removed from the image overlay). The legacy `FeedRecipe.saves` string field (`'New'`) is NOT a count and must not be used for display.
+- Saved hearts use a filled icon and `aria-pressed`, not a tinted selection background or border. Emporium hearts remain unboxed when selected or hovered.
 
 ## Routing (React Router)
 
@@ -109,7 +123,7 @@ Authentication submission:
 - The Drafts page is retired; `/drafts` and `/drafts/` replace their route with `/build`, preserving query parameters and hashes. Saved is accessed from profile collections. Legacy `/saved` links redirect signed-in users to `/u/:username?collection=saved` while preserving recipe parameters; guests receive a sign-in invitation.
 - All `AccessibleDialog` overlays dismiss on backdrop click by default, alongside keyboard containment, Escape dismissal, and focus restoration. Clicks within dialog content do not dismiss it; existing pending-save guards still apply.
 - Discover distinguishes request failures (with Retry), empty collections, empty filters (with Clear all filters), and successful search counts. Search requires every query word to match recipe text, tags, or authors; it does not index ingredient records or internal owner IDs.
-- Nonempty editor work autosaves locally without requiring a photo or ingredients; the latest unfinished recipe for the signed-in owner restores directly in the editor. The debounce survives navigation between workspace views. Browser refresh/unmount during the debounce is still a follow-up.
+- Nonempty editor work autosaves without requiring a photo or ingredients; the latest owner-scoped unfinished recipe restores directly. Autosaves survive workspace navigation; synchronous pagehide/unmount checkpoints cover the debounce, with monotonic timestamps so same-tick IndexedDB writes cannot overwrite newer checkpoints.
 - Authentication initialization waits for the live session check before showing the workspace, including when cached auth exists.
 - Shared styles provide visible keyboard focus, higher-contrast muted text, and reduced-motion support.
 
@@ -158,7 +172,7 @@ Authentication submission:
 - The 500-character About bio edits in place with identical reading/editing text metrics. A hidden text mirror sizes the editor immediately to the full bio without a height cap or internal scrolling; focus does not scroll the page.
 - Deploy the updated Amplify data schema and regenerate outputs before using Kitchen Sanctuary persistence in a live environment.
 - **The DynamoDB `UserProfile` model is the backend source of truth** for public profiles (`/u/:username` pages + recipe author attribution). One row per user: `userId` (owner), `username` (required, GSI key), `displayName` (required), `bio`, `avatar`, `needsUsernameSetup`. Auth is `ownerDefinedIn('userId')` for writes + authenticated/guest read, with `secondaryIndexes([index('username'), index('userId')])`. See `docs/data-models.md`.
-- `RecipeBuilder` loads all public profiles once via `listUserProfilesFromBackend` into `backendProfilesByUserId`/`backendProfilesByUsername`; `/u/:username` (`profileRouteProfile`) and recipe author hydration read from these backend maps first, falling back to localStorage.
+- Recipe pages hydrate only their authors into `backendProfilesByUserId`/`backendProfilesByUsername`; `/u/:username` resolves through the username index. These backend maps win over localStorage. There is no production directory-wide profile scan.
 - Username availability uses the existing username GSI, falling back to paginated scans for older/preview clients; failed checks reject saves. This check-then-write is not atomic. Renames update the existing row in place: secondary index keys are mutable.
 - Name, portrait, and bio saves wait for successful backend writes before changing caches/UI. Name and portrait share one write; errors preserve drafts. `usernameUpdatedAt` persists the UI cooldown across login reconciliation.
 - **Cognito is not the source of truth.** Cognito mirroring via `syncProfileToCognito` remains best-effort (`displayName`→`nickname`, `bio`→`custom:bio`, `avatar`→`custom:avatar`). Explicit profile saves require a successful owner-scoped `UserProfile` write; initialization synchronization remains best-effort.
@@ -204,7 +218,9 @@ Authentication submission:
 - Glass controls share `--ak-glass-*` tokens and explicit `ak-button-*` variants. `ui/Button` forwards native refs, defaults to `type="button"`, and provides loading, choice, image, menu, banner, overlay, and quiet variants. Native framework controls keep scoped adapters; never apply glass styling to every raw button or alert-dismiss control.
 - `RecipeTagFilters` shows six community tags plus every selected overflow tag, with Show all and Clear tags actions. Phones use one horizontally scrolling collapsed row and wrap expanded tags without clipping. Primary navigation/logo buttons remain visually transparent and spring on press (except reduced motion); the sort toggle has fixed narrow/wide widths so Newest/Oldest cannot shift layout.
 - Shared controls have a smaller press bounce than the logo and respect reduced motion. Headings and static login-modal text are non-selectable; login inputs retain native text selection/editing.
-- The Build workspace scrolls as one column below 1024px, with preview following the form; desktop retains independently scrolling editor and preview panes. Keep the `ak-workspace-build` and `ak-editor-fields` hooks when adjusting layout.
+- Build uses one native page scroll area at every width. Its persistent Publish/Discard bar sits outside the scroll area so it cannot cover fields. Keep the `ak-workspace-build` and `ak-editor-fields` hooks.
+- The editor preview has no generic heading, eyebrow, or subtitle—only the recipe itself. From 1280px it sits beside the form; narrower layouts place it after the form.
+- `WorkspaceScroll` makes every workspace's full width, including both outside gutters, natively scrollable. No wheel forwarding or independent editor/preview scroll boxes are used; fields, horizontal gestures, zoom, and dialogs retain native behavior.
 - Catwitch remains the complete, uncropped recovery artwork. Shared auth inputs associate labels and errors with their fields; pale-on-parchment error colors must not be reintroduced.
 
 ## Merlin Color Palette
@@ -238,7 +254,7 @@ Authentication submission:
 
 - Admin collections provide search, visibility/account-state filters, ten-row result pages, status badges, and links to recipes/conversations. Recipe/comment loading follows backend pagination; refresh failures retain existing records and distinguish unavailable collections from empty results.
 - Existing destructive actions use a keyboard-accessible confirmation dialog. All admin writes are deduplicated while pending, check GraphQL errors before changing UI state, and show success/error feedback. Refresh and mutation controls are disabled during conflicting operations.
-- The console uses an icon rail (tooltips on hover and focus, 44px targets, the active panel title repeated in the panel header) with restyled panels: monogram recipe cards with inline ownership transfer, a users table with a separated danger-zone column, comment cards with visibility toggles and a more-menu delete, an activity log with `Load more` pagination, and a Reports placeholder with Open/Resolved/Dismissed pills and empty states (no report model exists yet). Active/selected controls take one stable `randomMerlinColor()` per render.
+- The console uses a labeled mobile/icon desktop rail (tooltips, 44px targets, active panel title repeated in the header), recipe ownership transfer, a horizontally scrollable users table, comment moderation, cursor-paged activity, and a Reports placeholder (no report model). Active controls use a stable `randomMerlinColor()`.
 - Transfer destinations exclude the recipe's current owner and any banned or deleted account. The shell merges `UserProfile` moderation flags (`isBanned`/`isDeleted`/`contentHidden`) onto `listAdminUsers` rows for status display and filtering; backend read authorization is unchanged.
 - Deleting a user requires typing the account email, shows the owned-recipe count, and offers a recommended (not forced) reassign-first path that opens Recipes with the account's username as its search query. `FORCE_CHANGE_PASSWORD`/`RESET_REQUIRED` accounts show a "Password change pending" badge.
 - Planning and progress are tracked in `docs/admin-dashboard.md`.
@@ -256,7 +272,7 @@ Authentication submission:
 
 ## Agent checklist for every PR
 
-- `.github/workflows/pr-checks.yml` runs independent Lint, Unit tests, CLI tests, Build, Backend types, Backend synthesis, and Production dependency audit checks. CI uses Node.js 24, `npm ci`, an npm download cache, read-only repository access, and per-PR cancellation; it needs no AWS credentials or generated outputs.
+- `.github/workflows/pr-checks.yml` runs independent Lint, Unit tests, CLI tests, Build, Backend types, Backend synthesis, Production dependency audit, and Browser journeys/accessibility checks. CI uses Node.js 24, `npm ci`, an npm download cache, read-only access, and per-PR cancellation; no AWS credentials or outputs are needed. Browser artifacts are retained for 14 days.
 - `npm run check:backend:synth` synthesizes the actual backend with a fabricated account/context and temporary outputs. Its child process strips AWS/deployment environment variables, uses empty AWS config/credential files, and disables metadata credentials. It validates storage rules, bundling, and stack wiring without deploying or reading AWS; TypeScript/schema-shape tests alone cannot catch those errors.
 - Vitest runs frontend tests plus `amplify/**/*.test.ts` (backend tests use the Node environment and mocked services). `npm run check:backend` checks backend types without deployment. Run the Node CLI tests separately.
 - Validate dependency updates with a clean `npm ci` using CI's Node/npm versions, not only an existing `node_modules`. Amplify bundles nested dependencies; incomplete OpenTelemetry/CDK lock entries can pass local tests but fail every CI job during installation.

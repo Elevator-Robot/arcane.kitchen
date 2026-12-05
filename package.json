@@ -8,6 +8,7 @@
     "build": "tsc && vite build",
     "check:backend": "tsc --noEmit -p amplify/tsconfig.json",
     "check:backend:synth": "node scripts/check-backend-synthesis.mjs",
+    "check:browser": "tsc --noEmit -p tsconfig.browser.json",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives",
     "lint:fix": "eslint . --ext ts,tsx --fix",
     "lint:strict": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
@@ -19,6 +20,8 @@
     "test": "vitest",
     "test:ui": "vitest --ui",
     "test:run": "vitest run",
+    "test:browser": "playwright test",
+    "test:browser:report": "playwright show-report",
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
@@ -27,6 +30,9 @@
     "@aws-sdk/credential-provider-node": "^3.972.101",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
+    "@fontsource-variable/fraunces": "^5.3.0",
+    "@fontsource-variable/nunito": "^5.3.0",
+    "@fontsource/almendra": "^5.3.0",
     "@mui/material": "^9.0.1",
     "@mui/x-date-pickers": "^9.3.0",
     "aws-amplify": "^6.15.0",
@@ -42,6 +48,10 @@
   "devDependencies": {
     "@aws-amplify/backend": "^1.5.0",
     "@aws-amplify/backend-cli": "^1.2.9",
+    "@aws-sdk/client-dynamodb": "^3.1185.0",
+    "@aws-sdk/util-dynamodb": "^3.996.9",
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.2",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.0",
     "@testing-library/user-event": "^14.6.1",

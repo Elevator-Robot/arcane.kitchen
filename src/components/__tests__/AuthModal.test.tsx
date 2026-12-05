@@ -77,7 +77,7 @@ describe('image-led authentication modal', () => {
     ).toBe('12px');
   });
 
-  it('shows one brand title on sign-in and labels confirmation clearly', () => {
+  it('shows the global brand title only during sign-in, not confirmation', () => {
     const { rerender } = render(<AuthIntro />);
     expect(
       screen.getByRole('heading', { name: 'Arcane Kitchen' })
@@ -91,8 +91,7 @@ describe('image-led authentication modal', () => {
     expect(screen.queryByRole('heading')).not.toBeInTheDocument();
     auth.route = 'confirmSignUp';
     rerender(<AuthIntro />);
-    expect(
-      screen.getByRole('heading', { name: 'Check your inbox.' })
-    ).toBeInTheDocument();
+    // ConfirmSignUp owns its native header; a global title would repeat it.
+    expect(screen.queryByRole('heading')).not.toBeInTheDocument();
   });
 });

@@ -27,7 +27,7 @@ export interface RecipeDraftRecord {
   updatedAt: number;
 }
 
-interface SaveRecipeDraftInput {
+export interface SaveRecipeDraftInput {
   ownerId: string;
   draft: RecipeDraft;
   editingRecipeId?: string | null;
@@ -48,6 +48,9 @@ const LEGACY_IMAGE_STORE_NAME = 'kv';
 const LEGACY_IMAGE_KEY = 'arcaneKitchen.draftImage';
 const LEGACY_SINGLE_DRAFT_KEY = 'arcaneKitchen.recipeDraft';
 const LOCAL_STORAGE_DRAFTS_KEY = 'arcaneKitchen.recipeDrafts';
+let lastDraftTimestamp = 0;
+const nextDraftTimestamp = () =>
+  (lastDraftTimestamp = Math.max(Date.now(), lastDraftTimestamp + 1));
 
 const hasIndexedDb = () => typeof indexedDB !== 'undefined';
 
@@ -101,7 +104,7 @@ const toDraftRecord = ({
   draft,
   editingRecipeId = null,
   imageDataUrl = null,
-  updatedAt = Date.now(),
+  updatedAt = nextDraftTimestamp(),
 }: {
   id: string;
   ownerId: string;
@@ -193,6 +196,8 @@ const normalizeStoredRecord = (
   if (!value.draft || typeof value.draft !== 'object')
     throw new Error('Invalid stored recipe.');
   const source = value.draft;
+  if (typeof value.updatedAt === 'number')
+    lastDraftTimestamp = Math.max(lastDraftTimestamp, value.updatedAt);
   const strings = (value: unknown) =>
     Array.isArray(value)
       ? value.filter((item): item is string => typeof item === 'string')
@@ -474,7 +479,7 @@ export const saveRecipeDraft = async ({
     draft,
     editingRecipeId,
     imageDataUrl,
-    updatedAt: Date.now(),
+    updatedAt: nextDraftTimestamp(),
   });
 
   if (hasIndexedDb()) {
@@ -486,6 +491,32 @@ export const saveRecipeDraft = async ({
   }
 
   return saveLocalStorageDraft(record);
+};
+
+/** Synchronous recovery copy for pagehide/unmount; IndexedDB may be interrupted. */
+export const checkpointRecipeDraft = ({
+  ownerId,
+  draft,
+  editingRecipeId = null,
+  imageDataUrl = null,
+  draftId,
+}: SaveRecipeDraftInput): void => {
+  if (!draftId || (isRecipeDraftEmpty(draft) && !imageDataUrl)) return;
+  const record = toDraftRecord({
+    id: draftId,
+    ownerId,
+    draft,
+    editingRecipeId,
+    imageDataUrl,
+  });
+  try {
+    saveLocalStorageDraft(record);
+  } catch (error) {
+    // A large photograph may exceed localStorage's quota. Rescue the writing
+    // even when the photo cannot be checkpointed; normal autosave uses IndexedDB.
+    if (!imageDataUrl) throw error;
+    saveLocalStorageDraft({ ...record, imageDataUrl: null });
+  }
 };
 
 export const loadRecipeDraftsForOwner = async (

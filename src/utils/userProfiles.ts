@@ -623,7 +623,8 @@ export const isUsernameTakenServerSide = async (
 export const getUserProfileByUsername = async (
   username: string,
   client?: any,
-  authMode: 'userPool' | 'identityPool' = DEFAULT_AUTH_MODE
+  authMode: 'userPool' | 'identityPool' = DEFAULT_AUTH_MODE,
+  strict = false
 ): Promise<UserProfile | null> => {
   const normalized = sanitizeUsername(username);
   if (!normalized || !client?.models?.UserProfile) return null;
@@ -635,10 +636,14 @@ export const getUserProfileByUsername = async (
       normalized,
       authMode
     );
-    if (errors?.length) return null;
+    if (errors?.length) {
+      if (strict) requireModelResult({ data, errors });
+      return null;
+    }
     const first = data[0];
     return first ? userProfileFromBackend(first) : null;
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return null;
   }
 };

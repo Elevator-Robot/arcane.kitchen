@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { AppRouteAware } from './App.tsx';
+import './styles/fonts.css';
 import './index.css';
 import { Amplify } from 'aws-amplify';
 import '@aws-amplify/ui-react/styles.css';
@@ -13,11 +14,13 @@ import { initializePreviewClient } from './dataClient';
 import AppErrorBoundary, {
   AppErrorFallback,
 } from './components/AppErrorBoundary';
+import StartupLoading from './components/StartupLoading';
 
 const loadAmplifyOutputs = async () => {
   try {
     const response = await fetch('/amplify_outputs.json', {
       cache: 'no-store',
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!response.ok) return null;
@@ -93,6 +96,10 @@ if ('serviceWorker' in navigator) {
   }
 }
 
+const rootElement = document.getElementById('root')!;
+const root = ReactDOM.createRoot(rootElement);
+root.render(<StartupLoading />);
+
 const bootstrap = async () => {
   if (isMockPreview) await initializePreviewClient();
   const outputs = isMockPreview ? null : await loadAmplifyOutputs();
@@ -108,7 +115,7 @@ const bootstrap = async () => {
     configurationFailed = true;
   }
 
-  ReactDOM.createRoot(document.getElementById('root')!).render(
+  root.render(
     <React.StrictMode>
       <AppErrorBoundary>
         {configurationFailed ? (
@@ -123,6 +130,11 @@ const bootstrap = async () => {
       </AppErrorBoundary>
     </React.StrictMode>
   );
+  rootElement.dataset.ready = 'true';
 };
 
-void bootstrap();
+void bootstrap().catch((error) => {
+  console.error('Application startup failed:', error);
+  root.render(<AppErrorFallback />);
+  rootElement.dataset.ready = 'true';
+});

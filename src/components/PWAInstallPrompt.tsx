@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 const STORAGE_KEY = 'arcaneKitchen.installPromptDismissed';
 
@@ -17,38 +17,37 @@ function isStandalone() {
 
 export default function PWAInstallPrompt() {
   const [showPrompt, setShowPrompt] = useState(false);
-  const autoHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (isStandalone()) return;
-    if (localStorage.getItem(STORAGE_KEY)) return;
+    try {
+      if (localStorage.getItem(STORAGE_KEY)) return;
+    } catch {
+      // A blocked preference store must never take down the application.
+    }
     if (!isIOS()) return;
 
     const timer = setTimeout(() => setShowPrompt(true), 2000);
     return () => clearTimeout(timer);
   }, []);
 
-  useEffect(() => {
-    if (!showPrompt) return;
-    autoHideTimer.current = setTimeout(() => {
-      localStorage.setItem(STORAGE_KEY, 'dismissed');
-      setShowPrompt(false);
-    }, 8000);
-    return () => {
-      if (autoHideTimer.current) clearTimeout(autoHideTimer.current);
-    };
-  }, [showPrompt]);
-
   const handleDismiss = () => {
-    if (autoHideTimer.current) clearTimeout(autoHideTimer.current);
-    localStorage.setItem(STORAGE_KEY, 'dismissed');
+    try {
+      localStorage.setItem(STORAGE_KEY, 'dismissed');
+    } catch {
+      // Dismissal still works for this visit.
+    }
     setShowPrompt(false);
   };
 
   if (!showPrompt) return null;
 
   return (
-    <div className="ak-panel fixed bottom-4 left-4 right-4 z-[70] px-4 py-4 shadow-lg sm:right-auto sm:max-w-sm">
+    <div
+      className="ak-panel ak-install-prompt fixed bottom-4 left-4 right-4 z-30 px-4 py-4 shadow-lg sm:right-auto sm:max-w-sm"
+      role="region"
+      aria-label="Install Arcane Kitchen"
+    >
       <div className="flex items-start gap-3">
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--theme-accent)]">
           <svg

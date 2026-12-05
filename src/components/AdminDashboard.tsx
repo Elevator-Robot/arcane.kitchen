@@ -42,6 +42,12 @@ import RecipesPanel from './admin/RecipesPanel';
 import CommentsPanel from './admin/CommentsPanel';
 import ReportsPanel from './admin/ReportsPanel';
 import UsersPanel from './admin/UsersPanel';
+import Button from './ui/Button';
+import {
+  browseCollection,
+  hasBrowseApi,
+  type BrowseRequest,
+} from '../utils/browseCollection';
 import type {
   AdminRecipe as Recipe,
   AdminComment as Comment,
@@ -86,10 +92,12 @@ export default function AdminDashboard({
 }: Props) {
   const location = useLocation();
   const [featuredRecipeId, setFeaturedRecipeId] = useState<string | null>(null);
+  const [featuredRecord, setFeaturedRecord] = useState<Recipe | null>(null);
   const [featureLoaded, setFeatureLoaded] = useState(false);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [comments, setComments] = useState<Comment[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
+  const [adminProfiles, setAdminProfiles] = useState<UserProfile[]>([]);
   const [tab, setTab] = useState<Tab>('recipes');
   const [editingRecipe, setEditingRecipe] = useState<Recipe | null>(null);
   const [editingComment, setEditingComment] = useState<Comment | null>(null);
@@ -99,6 +107,18 @@ export default function AdminDashboard({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [page, setPage] = useState(1);
+  const cursorApi = hasBrowseApi(client);
+  const [serverPage, setServerPage] = useState(0);
+  const [serverNextToken, setServerNextToken] = useState<string | null>(null);
+  const serverPagesRef = useRef<{ items: any[]; nextToken: string | null }[]>(
+    []
+  );
+  const serverMoreInFlight = useRef(false);
+  const [serverSearch, setServerSearch] = useState(search);
+  useEffect(() => {
+    const timer = setTimeout(() => setServerSearch(search), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
   const [success, setSuccess] = useState('');
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
   const [loadedOnce, setLoadedOnce] = useState(false);
@@ -236,7 +256,97 @@ export default function AdminDashboard({
     }
   }, [auditNextToken, readAuditPage]);
 
+  const displayServerPage = useCallback(
+    (index: number, rows: any[], nextToken: string | null) => {
+      if (tab === 'recipes') setRecipes(rows);
+      if (tab === 'comments') setComments(rows);
+      if (tab === 'users') setUsers(rows);
+      if (tab === 'activity') setAuditEntries(rows);
+      setServerPage(index);
+      setServerNextToken(nextToken);
+    },
+    [tab]
+  );
+  const loadServerPage = useCallback(
+    async (nextToken?: string, index = 0) => {
+      if (
+        !isAuthenticated ||
+        !isAdmin ||
+        actionInFlight.current ||
+        tab === 'reports'
+      )
+        return;
+      if (nextToken && serverMoreInFlight.current) return;
+      serverMoreInFlight.current = Boolean(nextToken);
+      const requestId = ++loadRequest.current;
+      setLoading(true);
+      setError(null);
+      try {
+        const collection: BrowseRequest['collection'] =
+          tab === 'recipes'
+            ? 'adminRecipes'
+            : tab === 'comments'
+              ? 'adminComments'
+              : tab === 'users'
+                ? 'adminUsers'
+                : 'adminAudit';
+        const result = await browseCollection(client, {
+          collection,
+          query: serverSearch,
+          status: statusFilter,
+          order: 'desc',
+          limit: 10,
+          ...(nextToken ? { nextToken } : {}),
+        });
+        if (requestId !== loadRequest.current) return;
+        const old = index ? serverPagesRef.current.slice(0, index) : [];
+        if (
+          result.nextToken &&
+          old.some((entry) => entry.nextToken === result.nextToken)
+        )
+          throw new Error(
+            'The collection cursor repeated. Refresh to try again.'
+          );
+        serverPagesRef.current = [...old, result];
+        if (result.profiles?.length) {
+          setAdminProfiles((previous) => [
+            ...new Map(
+              [...previous, ...(result.profiles as UserProfile[])].map(
+                (profile) => [profile.userId, profile]
+              )
+            ).values(),
+          ]);
+        }
+        displayServerPage(index, result.items, result.nextToken);
+        setLoadedOnce(true);
+        setUserListUnavailable(false);
+        setAuditUnavailable(false);
+        setFailedCollections([]);
+        setLastRefreshed(new Date());
+      } catch (loadError) {
+        if (requestId !== loadRequest.current) return;
+        console.error('Failed to load admin collection page:', loadError);
+        setError(errorText(loadError));
+        setFailedCollections([tab]);
+      } finally {
+        if (requestId === loadRequest.current) {
+          setLoading(false);
+          serverMoreInFlight.current = false;
+        }
+      }
+    },
+    [
+      isAuthenticated,
+      isAdmin,
+      tab,
+      serverSearch,
+      statusFilter,
+      displayServerPage,
+    ]
+  );
+
   const loadContent = useCallback(async () => {
+    if (cursorApi) return loadServerPage();
     if (!isAuthenticated || !isAdmin || actionInFlight.current) return;
     const requestId = ++loadRequest.current;
     setLoading(true);
@@ -364,7 +474,7 @@ export default function AdminDashboard({
     } finally {
       if (requestId === loadRequest.current) setLoading(false);
     }
-  }, [isAuthenticated, isAdmin]);
+  }, [isAuthenticated, isAdmin, cursorApi, loadServerPage]);
 
   useEffect(() => {
     void loadContent();
@@ -372,6 +482,29 @@ export default function AdminDashboard({
       loadRequest.current += 1;
     };
   }, [loadContent]);
+
+  useEffect(() => {
+    if (!cursorApi || !isAuthenticated || !isAdmin) return;
+    let cancelled = false;
+    void readFeaturedSelection(client, 'userPool')
+      .then(async (selection) => {
+        const id = selection?.recipeId || null;
+        const result = id
+          ? await client.models.Recipe.get({ id }, { authMode: 'userPool' })
+          : null;
+        if (cancelled) return;
+        setFeaturedRecipeId(id);
+        setFeatureLoaded(true);
+        if (result?.data) setFeaturedRecord(result.data as Recipe);
+      })
+      .catch((failure) => {
+        console.error('Failed to load featured recipe:', failure);
+        if (!cancelled) setFeatureLoaded(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cursorApi, isAuthenticated, isAdmin]);
 
   useEffect(
     () => () => {
@@ -416,6 +549,7 @@ export default function AdminDashboard({
     } finally {
       actionInFlight.current = false;
       setPendingUserAction(null);
+      if (cursorApi) void loadServerPage();
     }
   };
 
@@ -427,6 +561,9 @@ export default function AdminDashboard({
       async () => {
         await saveFeaturedRecipe(client, recipeId);
         setFeaturedRecipeId(recipeId);
+        setFeaturedRecord(
+          recipes.find((recipe) => recipe.id === recipeId) || null
+        );
       }
     );
   };
@@ -528,6 +665,31 @@ export default function AdminDashboard({
   const [pendingDeleteUser, setPendingDeleteUser] =
     useState<UserProfile | null>(null);
   const [deleteEmailInput, setDeleteEmailInput] = useState('');
+  const [deleteOwnedCount, setDeleteOwnedCount] = useState<number | null>(null);
+  const [deleteCountError, setDeleteCountError] = useState('');
+  useEffect(() => {
+    if (!cursorApi || !pendingDeleteUser) return;
+    let cancelled = false;
+    setDeleteOwnedCount(null);
+    setDeleteCountError('');
+    void browseCollection(client, {
+      collection: 'adminOwnedCount',
+      ownerId: pendingDeleteUser.userId,
+    })
+      .then((result) => {
+        if (!cancelled) setDeleteOwnedCount(result.items[0]?.count ?? null);
+      })
+      .catch((failure) => {
+        console.error('Could not load owned recipe count:', failure);
+        if (!cancelled)
+          setDeleteCountError(
+            'The recipe count could not be verified. Close this dialog and try again.'
+          );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cursorApi, pendingDeleteUser]);
 
   const performModerateUser = async (
     user: UserProfile,
@@ -633,8 +795,10 @@ export default function AdminDashboard({
   };
 
   const pendingDeleteOwnedCount = pendingDeleteUser
-    ? recipes.filter((recipe) => recipe.ownerId === pendingDeleteUser.userId)
-        .length
+    ? cursorApi
+      ? deleteOwnedCount
+      : recipes.filter((recipe) => recipe.ownerId === pendingDeleteUser.userId)
+          .length
     : 0;
   const pendingDeleteExpected = (
     pendingDeleteUser?.email ||
@@ -709,82 +873,91 @@ export default function AdminDashboard({
   };
 
   const ownerById = useMemo(
-    () => new Map(users.map((user) => [user.userId, user])),
-    [users]
+    () =>
+      new Map([...adminProfiles, ...users].map((user) => [user.userId, user])),
+    [users, adminProfiles]
   );
   const filteredRecipes = useMemo(
     () =>
-      recipes.filter((recipe) => {
-        const owner = ownerById.get(recipe.ownerId);
-        return (
-          (statusFilter === 'All' ||
-            (statusFilter === 'Hidden') === Boolean(recipe.isHidden)) &&
-          matchesAdminSearch(
-            search,
-            recipe.name,
-            recipe.description,
-            recipe.id,
-            recipe.ownerId,
-            recipe.createdBy,
-            owner?.username,
-            owner?.displayName
-          )
-        );
-      }),
-    [recipes, ownerById, search, statusFilter]
+      cursorApi
+        ? recipes
+        : recipes.filter((recipe) => {
+            const owner = ownerById.get(recipe.ownerId);
+            return (
+              (statusFilter === 'All' ||
+                (statusFilter === 'Hidden') === Boolean(recipe.isHidden)) &&
+              matchesAdminSearch(
+                search,
+                recipe.name,
+                recipe.description,
+                recipe.id,
+                recipe.ownerId,
+                recipe.createdBy,
+                owner?.username,
+                owner?.displayName
+              )
+            );
+          }),
+    [recipes, ownerById, search, statusFilter, cursorApi]
   );
   const filteredComments = useMemo(
     () =>
-      comments.filter(
-        (comment) =>
-          (statusFilter === 'All' ||
-            (statusFilter === 'Hidden') === Boolean(comment.isHidden)) &&
-          matchesAdminSearch(
-            search,
-            comment.content,
-            comment.author,
-            comment.recipeId,
-            comment.userId,
-            comment.id
-          )
-      ),
-    [comments, search, statusFilter]
+      cursorApi
+        ? comments
+        : comments.filter(
+            (comment) =>
+              (statusFilter === 'All' ||
+                (statusFilter === 'Hidden') === Boolean(comment.isHidden)) &&
+              matchesAdminSearch(
+                search,
+                comment.content,
+                comment.author,
+                comment.recipeId,
+                comment.userId,
+                comment.id
+              )
+          ),
+    [comments, search, statusFilter, cursorApi]
   );
   const filteredUsers = useMemo(
     () =>
-      users.filter(
-        (user) =>
-          (statusFilter === 'All' ||
-            userModerationStatus(user) === statusFilter) &&
-          matchesAdminSearch(
-            search,
-            user.displayName,
-            user.username,
-            user.email,
-            user.userId,
-            user.status
-          )
-      ),
-    [users, search, statusFilter]
+      cursorApi
+        ? users
+        : users.filter(
+            (user) =>
+              (statusFilter === 'All' ||
+                userModerationStatus(user) === statusFilter) &&
+              matchesAdminSearch(
+                search,
+                user.displayName,
+                user.username,
+                user.email,
+                user.userId,
+                user.status
+              )
+          ),
+    [users, search, statusFilter, cursorApi]
   );
   const filteredAudit = useMemo(
     () =>
-      auditEntries.filter((entry) => {
-        const actor = ownerById.get(entry.actorUserId);
-        return (
-          (statusFilter === 'All' ||
-            adminAuditCategory(entry.action) === statusFilter) &&
-          matchesAdminSearch(
-            search,
-            entry.action,
-            entry.targetType,
-            entry.targetId,
-            actor?.username,
-            actor?.displayName
-          )
-        );
-      }),
-    [auditEntries, ownerById, search, statusFilter]
+      cursorApi
+        ? auditEntries
+        : auditEntries.filter((entry) => {
+            const actor = ownerById.get(entry.actorUserId);
+            return (
+              (statusFilter === 'All' ||
+                adminAuditCategory(entry.action) === statusFilter) &&
+              matchesAdminSearch(
+                search,
+                entry.action,
+                entry.targetType,
+                entry.targetId,
+                actor?.username,
+                actor?.displayName
+              )
+            );
+          }),
+    [auditEntries, ownerById, search, statusFilter, cursorApi]
   );
   const total =
     tab === 'recipes'
@@ -811,11 +984,18 @@ export default function AdminDashboard({
   const currentPage = Math.min(page, pages);
   const start = (currentPage - 1) * pageSize;
   const selectTab = (next: Tab) => {
+    if (next === tab && !search && statusFilter === 'All') return;
     setTab(next);
     setSearch('');
     setStatusFilter('All');
     setPage(1);
-    if (next === 'activity' && !auditRequested) {
+    if (cursorApi) {
+      setLoadedOnce(false);
+      setServerPage(0);
+      setServerNextToken(null);
+      serverPagesRef.current = [];
+    }
+    if (!cursorApi && next === 'activity' && !auditRequested) {
       setAuditRequested(true);
       void loadAuditLog();
     }
@@ -826,9 +1006,13 @@ export default function AdminDashboard({
     setPage(1);
   };
   const contentUnavailable = failedCollections.includes(tab) && !total;
-  const featuredRecipe = recipes.find(
-    (recipe) => recipe.id === featuredRecipeId && !recipe.isHidden
-  );
+  const featuredRecipe =
+    recipes.find(
+      (recipe) => recipe.id === featuredRecipeId && !recipe.isHidden
+    ) ||
+    (featuredRecord?.id === featuredRecipeId && !featuredRecord.isHidden
+      ? featuredRecord
+      : null);
   const Frame = embedded ? 'section' : 'main';
   const recipeHref = (recipeId: string) => {
     if (!embedded) return `/discover?recipe=${encodeURIComponent(recipeId)}`;
@@ -916,7 +1100,7 @@ export default function AdminDashboard({
             <AdminRail
               active={tab}
               counts={
-                loadedOnce && !failedCollections.length
+                !cursorApi && loadedOnce && !failedCollections.length
                   ? {
                       recipes: recipes.length,
                       comments: comments.length,
@@ -924,6 +1108,7 @@ export default function AdminDashboard({
                     }
                   : {}
               }
+              disabled={pendingUserAction !== null}
               onSelect={selectTab}
             />
             <div className="min-w-0 flex-1">
@@ -941,7 +1126,7 @@ export default function AdminDashboard({
                   )}
                 </div>
               )}
-              <section className="ak-panel p-4 sm:p-6">
+              <section className="ak-panel p-4 sm:p-6" aria-busy={loading}>
                 {success && (
                   <div
                     role="status"
@@ -960,7 +1145,11 @@ export default function AdminDashboard({
                 )}
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div>
-                    <h2 className="text-2xl">
+                    <h2
+                      id="admin-collection-heading"
+                      tabIndex={-1}
+                      className="text-2xl"
+                    >
                       {tab === 'activity'
                         ? 'Activity log'
                         : tab.charAt(0).toUpperCase() + tab.slice(1)}
@@ -999,7 +1188,13 @@ export default function AdminDashboard({
                       <input
                         aria-label={`Search ${tab}`}
                         value={search}
+                        disabled={pendingUserAction !== null}
+                        maxLength={200}
                         onChange={(event) => {
+                          if (cursorApi) {
+                            loadRequest.current += 1;
+                            setLoading(true);
+                          }
                           setSearch(event.target.value);
                           setPage(1);
                         }}
@@ -1038,6 +1233,7 @@ export default function AdminDashboard({
                       </span>
                       <select
                         value={statusFilter}
+                        disabled={pendingUserAction !== null}
                         onChange={(event) => {
                           setStatusFilter(event.target.value);
                           setPage(1);
@@ -1091,8 +1287,9 @@ export default function AdminDashboard({
                   )}
                 {loadedOnce && tab !== 'reports' && !contentUnavailable && (
                   <p className="mt-4 text-xs text-[var(--theme-text-muted)]">
-                    {filteredCount} of {total}{' '}
-                    {tab === 'activity' ? 'entries' : tab}
+                    {cursorApi
+                      ? `${filteredCount} ${tab === 'activity' ? 'entries' : tab} on this page`
+                      : `${filteredCount} of ${total} ${tab === 'activity' ? 'entries' : tab}`}
                     {(search || statusFilter !== 'All') && (
                       <button
                         type="button"
@@ -1115,6 +1312,8 @@ export default function AdminDashboard({
                   </div>
                 ) : loadedOnce &&
                   !filteredCount &&
+                  !loading &&
+                  !serverNextToken &&
                   (search || statusFilter !== 'All') ? (
                   <div className="ak-empty-state">
                     <h3 className="text-xl">
@@ -1139,8 +1338,12 @@ export default function AdminDashboard({
                   >
                     {tab === 'recipes' && (
                       <RecipesPanel
-                        recipes={filteredRecipes.slice(start, start + pageSize)}
-                        users={users}
+                        recipes={
+                          cursorApi
+                            ? filteredRecipes
+                            : filteredRecipes.slice(start, start + pageSize)
+                        }
+                        users={[...ownerById.values()]}
                         editingRecipe={editingRecipe}
                         recipeForm={recipeForm}
                         setEditingRecipe={setEditingRecipe}
@@ -1150,7 +1353,13 @@ export default function AdminDashboard({
                         onHideRecipe={hideRecipe}
                         onTransfer={transferOwnership}
                         pendingUserAction={pendingUserAction}
-                        loading={loading || !loadedOnce}
+                        loading={
+                          loading ||
+                          !loadedOnce ||
+                          (cursorApi &&
+                            Boolean(serverNextToken) &&
+                            !filteredCount)
+                        }
                         recipeHref={recipeHref}
                         featuredRecipeId={featuredRecipeId}
                         featureLoaded={featureLoaded}
@@ -1159,10 +1368,11 @@ export default function AdminDashboard({
                     )}
                     {tab === 'comments' && (
                       <CommentsPanel
-                        comments={filteredComments.slice(
-                          start,
-                          start + pageSize
-                        )}
+                        comments={
+                          cursorApi
+                            ? filteredComments
+                            : filteredComments.slice(start, start + pageSize)
+                        }
                         editingComment={editingComment}
                         commentForm={commentForm}
                         setEditingComment={setEditingComment}
@@ -1170,14 +1380,30 @@ export default function AdminDashboard({
                         saveComment={saveComment}
                         removeComment={removeComment}
                         onHideComment={hideComment}
-                        loading={loading || !loadedOnce}
+                        loading={
+                          loading ||
+                          !loadedOnce ||
+                          (cursorApi &&
+                            Boolean(serverNextToken) &&
+                            !filteredCount)
+                        }
                         recipeHref={recipeHref}
                       />
                     )}
                     {tab === 'users' && (
                       <UsersPanel
-                        users={filteredUsers.slice(start, start + pageSize)}
-                        loading={loading || !loadedOnce}
+                        users={
+                          cursorApi
+                            ? filteredUsers
+                            : filteredUsers.slice(start, start + pageSize)
+                        }
+                        loading={
+                          loading ||
+                          !loadedOnce ||
+                          (cursorApi &&
+                            Boolean(serverNextToken) &&
+                            !filteredCount)
+                        }
                         unavailable={userListUnavailable}
                         onModerateUser={moderateUser}
                         pendingUserAction={pendingUserAction}
@@ -1185,11 +1411,19 @@ export default function AdminDashboard({
                     )}
                     {tab === 'activity' && (
                       <ActivityPanel
-                        entries={filteredAudit.slice(start, start + pageSize)}
-                        loading={auditLoading}
+                        entries={
+                          cursorApi
+                            ? filteredAudit
+                            : filteredAudit.slice(start, start + pageSize)
+                        }
+                        loading={
+                          cursorApi
+                            ? loading || !loadedOnce || Boolean(serverNextToken)
+                            : auditLoading
+                        }
                         unavailable={auditUnavailable}
                         actorById={ownerById}
-                        hasMore={Boolean(auditNextToken)}
+                        hasMore={!cursorApi && Boolean(auditNextToken)}
                         loadingMore={auditLoadingMore}
                         onLoadMore={() => void loadMoreAuditLog()}
                       />
@@ -1197,7 +1431,55 @@ export default function AdminDashboard({
                     {tab === 'reports' && <ReportsPanel />}
                   </fieldset>
                 )}
-                {loadedOnce && filteredCount > 0 && (
+                {cursorApi && loadedOnce && tab !== 'reports' && (
+                  <nav
+                    aria-label="Collection pages"
+                    className="ak-admin-pagination"
+                  >
+                    {!filteredCount && serverNextToken && (
+                      <p>More records remain to be searched.</p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Button
+                        variant="secondary"
+                        aria-label="Previous page"
+                        disabled={
+                          loading ||
+                          serverPage === 0 ||
+                          !serverPagesRef.current[serverPage - 1]
+                        }
+                        onClick={() => {
+                          const previous =
+                            serverPagesRef.current[serverPage - 1];
+                          if (previous)
+                            displayServerPage(
+                              serverPage - 1,
+                              previous.items,
+                              previous.nextToken
+                            );
+                        }}
+                      >
+                        <ChevronLeft size={16} aria-hidden="true" /> Previous
+                      </Button>
+                      <span>Page {serverPage + 1}</span>
+                      <Button
+                        variant="secondary"
+                        aria-label="Next page"
+                        disabled={loading || !serverNextToken}
+                        onClick={() => {
+                          if (serverNextToken)
+                            void loadServerPage(
+                              serverNextToken,
+                              serverPage + 1
+                            );
+                        }}
+                      >
+                        Next <ChevronRight size={16} aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </nav>
+                )}
+                {!cursorApi && loadedOnce && filteredCount > 0 && (
                   <nav
                     aria-label="Collection pages"
                     className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--theme-border)] pt-4 text-sm"
@@ -1327,12 +1609,20 @@ export default function AdminDashboard({
             <p className="mt-3 text-sm leading-6">
               They own{' '}
               <strong>
-                {pendingDeleteOwnedCount}{' '}
+                {pendingDeleteOwnedCount ?? '…'}{' '}
                 {pendingDeleteOwnedCount === 1 ? 'recipe' : 'recipes'}
               </strong>{' '}
               in this workspace.
             </p>
-            {pendingDeleteOwnedCount > 0 && (
+            {deleteCountError && (
+              <p
+                role="alert"
+                className="mt-3 text-sm text-[var(--theme-error)]"
+              >
+                {deleteCountError}
+              </p>
+            )}
+            {(pendingDeleteOwnedCount || 0) > 0 && (
               <p className="mt-2 text-sm leading-6 text-[var(--theme-text-muted)]">
                 Reassign first (recommended) so their recipes stay available to
                 the community after the account is disabled.
@@ -1352,7 +1642,7 @@ export default function AdminDashboard({
               />
             </label>
             <div className="mt-6 flex flex-wrap justify-end gap-3">
-              {pendingDeleteOwnedCount > 0 && (
+              {(pendingDeleteOwnedCount || 0) > 0 && (
                 <button
                   type="button"
                   onClick={reassignBeforeDelete}
@@ -1372,8 +1662,9 @@ export default function AdminDashboard({
                 type="button"
                 onClick={() => void confirmDeleteUser()}
                 disabled={
+                  (cursorApi && deleteOwnedCount === null) ||
                   deleteEmailInput.trim().toLowerCase() !==
-                  pendingDeleteExpected
+                    pendingDeleteExpected
                 }
                 className="ak-button-danger rounded-xl px-4 py-3 text-sm font-semibold disabled:opacity-50"
               >

@@ -11,14 +11,12 @@ it('announces startup and offers recovery only after a prolonged wait', () => {
   vi.useFakeTimers();
   const { unmount } = render(<StartupLoading />);
   expect(screen.getByRole('status')).toHaveTextContent(
-    'Preparing your kitchen'
+    'Loading Arcane Kitchen'
   );
   expect(screen.queryByRole('button')).not.toBeInTheDocument();
   act(() => vi.advanceTimersByTime(12000));
   expect(screen.getByText(/taking longer than usual/)).toBeInTheDocument();
-  expect(
-    screen.getByRole('button', { name: 'Reload kitchen' })
-  ).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
   unmount();
   expect(vi.getTimerCount()).toBe(0);
 });

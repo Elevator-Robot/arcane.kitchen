@@ -8,6 +8,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { LogOut, Plus } from 'lucide-react';
 import { getUserFacingErrorMessage } from '../utils/userFacingErrors';
 import Button from './ui/Button';
+import CollectionContinuation from './CollectionContinuation';
 import {
   CustomizeSanctuary,
   SanctuaryBanner,
@@ -24,6 +25,14 @@ type Props = {
   user: User;
   publishedRecipes: Recipe[];
   isLoadingRecipes?: boolean;
+  collectionLoading?: boolean;
+  collectionHasMore?: boolean;
+  onLoadMore?: () => void;
+  recipesError?: string;
+  onRetryRecipes?: () => void;
+  paginated?: boolean;
+  publishedHasMore?: boolean | null;
+  savedHasMore?: boolean | null;
   savedRecipes?: Recipe[];
   onSelectPreset?: (file: string) => void | Promise<void>;
   onNewRecipe?: () => void;
@@ -49,6 +58,14 @@ export default function UserProfileView({
   user,
   publishedRecipes,
   isLoadingRecipes = false,
+  collectionLoading = false,
+  collectionHasMore = false,
+  onLoadMore,
+  recipesError = '',
+  onRetryRecipes,
+  paginated = false,
+  publishedHasMore,
+  savedHasMore,
   savedRecipes = [],
   onRecipeOptions,
   onOpenRecipe,
@@ -212,8 +229,18 @@ export default function UserProfileView({
         {isOwnProfile && (
           <NavigationTabs
             active={activeTab}
-            recipesCount={publishedRecipes.length}
-            savedCount={savedRecipes.length}
+            recipesCount={
+              paginated && publishedHasMore === null
+                ? undefined
+                : publishedRecipes.length
+            }
+            savedCount={
+              paginated && savedHasMore === null
+                ? undefined
+                : savedRecipes.length
+            }
+            recipesPartial={Boolean(publishedHasMore)}
+            savedPartial={Boolean(savedHasMore)}
             showBackrooms={canUseBackrooms}
             onChange={setActiveTab}
           />
@@ -250,11 +277,6 @@ export default function UserProfileView({
             <div className="min-w-0">
               <div className="ak-profile-collection-heading mb-5 mt-7 flex flex-wrap items-end justify-between gap-4">
                 <div>
-                  <p className="ak-eyebrow mb-2 text-[var(--theme-text-muted)]">
-                    {visibleTab === 'recipes'
-                      ? 'Pages from the grimoire'
-                      : 'Worth coming back to'}
-                  </p>
                   <h2 className="text-2xl">
                     {visibleTab === 'recipes' ? 'Recipes' : 'Saved recipes'}
                   </h2>
@@ -263,13 +285,27 @@ export default function UserProfileView({
                     isLoadingRecipes &&
                     !publishedRecipes.length
                       ? 'Loading recipes…'
-                      : visibleTab === 'recipes'
-                        ? `${publishedRecipes.length} shared ${publishedRecipes.length === 1 ? 'recipe' : 'recipes'} · ${publishedRecipes.reduce((sum, recipe) => sum + (recipe.saves || 0), 0)} community saves`
-                        : `${savedRecipes.length} saved ${savedRecipes.length === 1 ? 'recipe' : 'recipes'}`}
+                      : paginated
+                        ? `${visibleTab === 'recipes' ? publishedRecipes.length : savedRecipes.length}${collectionHasMore ? '+' : ''} ${visibleTab === 'saved' ? 'saved ' : ''}recipes${collectionHasMore ? ' loaded' : ''}`
+                        : visibleTab === 'recipes'
+                          ? `${publishedRecipes.length} shared ${publishedRecipes.length === 1 ? 'recipe' : 'recipes'} · ${publishedRecipes.reduce((sum, recipe) => sum + (recipe.saves || 0), 0)} community saves`
+                          : `${savedRecipes.length} saved ${savedRecipes.length === 1 ? 'recipe' : 'recipes'}`}
                   </p>
                 </div>
               </div>
               <div>
+                {recipesError && (
+                  <div className="ak-panel mb-5 p-5" role="alert">
+                    <p>{recipesError}</p>
+                    <Button
+                      variant="secondary"
+                      className="mt-3"
+                      onClick={onRetryRecipes}
+                    >
+                      Try again
+                    </Button>
+                  </div>
+                )}
                 {visibleTab === 'recipes' &&
                   !publishedRecipes.length &&
                   isLoadingRecipes && (
@@ -289,17 +325,19 @@ export default function UserProfileView({
                   )}
                 {visibleTab === 'recipes' &&
                   !publishedRecipes.length &&
-                  !isLoadingRecipes && (
+                  !isLoadingRecipes &&
+                  !recipesError &&
+                  !collectionHasMore && (
                     <div className="rounded-2xl border border-dashed border-[var(--theme-border)] p-8 text-center">
                       <p className="font-heading text-xl">
                         {isOwnProfile
-                          ? 'Your grimoire starts with a single recipe.'
-                          : 'A new story is simmering.'}
+                          ? 'No recipes yet'
+                          : 'No published recipes'}
                       </p>
                       <p className="mt-2 text-sm text-[var(--theme-text-muted)]">
                         {isOwnProfile
-                          ? 'Share a family favorite, a brave experiment, or your everyday comfort food.'
-                          : 'This cook hasn’t shared a recipe yet. Explore the collected recipes in the Emporium.'}
+                          ? 'Create a recipe to add it to your profile and the Emporium.'
+                          : 'This cook hasn’t published a recipe yet.'}
                       </p>
                       {!isOwnProfile && (
                         <Link
@@ -332,20 +370,23 @@ export default function UserProfileView({
 
                 {visibleTab === 'saved' && isOwnProfile && (
                   <div className="ak-profile-recipe-grid">
-                    {!savedRecipes.length && (
-                      <div className="rounded-2xl border border-dashed border-[var(--theme-border)] p-8 text-center md:col-span-2">
-                        <p className="text-sm text-[var(--theme-text-muted)]">
-                          Your treasure shelf is waiting. Save a recipe you’d
-                          love to make.
-                        </p>
-                        <Link
-                          to="/discover"
-                          className="mt-4 inline-flex text-sm font-semibold text-[var(--theme-accent)]"
-                        >
-                          Browse the Emporium →
-                        </Link>
-                      </div>
-                    )}
+                    {!savedRecipes.length &&
+                      !isLoadingRecipes &&
+                      !recipesError &&
+                      !collectionHasMore && (
+                        <div className="rounded-2xl border border-dashed border-[var(--theme-border)] p-8 text-center md:col-span-2">
+                          <p className="text-sm text-[var(--theme-text-muted)]">
+                            No saved recipes yet. Use the save button on any
+                            recipe to add it here.
+                          </p>
+                          <Link
+                            to="/discover"
+                            className="mt-4 inline-flex text-sm font-semibold text-[var(--theme-accent)]"
+                          >
+                            Browse the Emporium →
+                          </Link>
+                        </div>
+                      )}
                     {savedRecipes.map((r) => (
                       <RecipeCard
                         key={r.id}
@@ -359,6 +400,19 @@ export default function UserProfileView({
                       />
                     ))}
                   </div>
+                )}
+                {onLoadMore && (
+                  <CollectionContinuation
+                    loading={collectionLoading}
+                    hasMore={collectionHasMore}
+                    onMore={onLoadMore}
+                    label="Load more recipes"
+                    empty={
+                      visibleTab === 'saved'
+                        ? !savedRecipes.length
+                        : !publishedRecipes.length
+                    }
+                  />
                 )}
               </div>
             </div>

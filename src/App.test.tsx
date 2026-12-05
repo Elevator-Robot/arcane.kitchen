@@ -91,7 +91,7 @@ describe('App auth initialization', () => {
         </BrowserRouter>
       );
       expect(
-        screen.getByRole('heading', { name: "This page isn't on the menu." })
+        screen.getByRole('heading', { name: 'Page not found' })
       ).toBeInTheDocument();
       expect(
         screen.getByRole('link', { name: 'Explore recipes' })
@@ -221,14 +221,14 @@ describe('App auth initialization', () => {
 
     render(<App />);
 
-    expect(screen.getByText('Preparing your kitchen…')).toBeInTheDocument();
+    expect(screen.getByText('Loading Arcane Kitchen…')).toBeInTheDocument();
     expect(screen.queryByText('RecipeBuilder')).not.toBeInTheDocument();
 
     await waitFor(() =>
       expect(screen.getByText('RecipeBuilder')).toBeInTheDocument()
     );
     expect(
-      screen.queryByText('Preparing your kitchen…')
+      screen.queryByText('Loading Arcane Kitchen…')
     ).not.toBeInTheDocument();
   });
 
@@ -253,7 +253,7 @@ describe('App auth initialization', () => {
 
     render(<App />);
 
-    expect(screen.getByText('Preparing your kitchen…')).toBeInTheDocument();
+    expect(screen.getByText('Loading Arcane Kitchen…')).toBeInTheDocument();
     expect(recipeBuilderMock).not.toHaveBeenCalled();
     await waitFor(() => expect(recipeBuilderMock).toHaveBeenCalled());
     const initialProps = recipeBuilderMock.mock.calls[0]?.[0];

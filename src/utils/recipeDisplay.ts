@@ -1,6 +1,6 @@
 /** Stored durations are HH:mm; reading surfaces use kitchen-friendly units. */
 export function formatRecipeTime(value?: string) {
-  if (!value) return 'Take your time';
+  if (!value) return 'Time not specified';
   const match = /^(\d{1,2}):(\d{2})$/.exec(value);
   if (!match) return value;
   const hours = Number(match[1]);
@@ -8,7 +8,7 @@ export function formatRecipeTime(value?: string) {
   return (
     [hours ? `${hours} hr` : '', minutes ? `${minutes} min` : '']
       .filter(Boolean)
-      .join(' ') || 'Take your time'
+      .join(' ') || 'Time not specified'
   );
 }
 

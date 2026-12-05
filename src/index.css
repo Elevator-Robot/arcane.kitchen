@@ -181,7 +181,7 @@ textarea.ak-bio-text:focus-visible {
 /* The editor reads as a manuscript: distinct sections, quiet borders, ample space. */
 .ak-editor-section {
   min-width: 0;
-  padding: clamp(1rem, 2vw, 1.5rem);
+  padding: var(--ak-editor-section-padding, clamp(1rem, 2vw, 1.5rem));
   border: 1px solid var(--theme-border);
   border-radius: 1rem;
   background: var(--theme-surface);
@@ -469,14 +469,6 @@ textarea.ak-bio-text:focus-visible {
   }
 
   @media (max-width: 1023px) {
-    .ak-workspace-build {
-      display: block;
-      overflow-y: auto;
-    }
-    .ak-workspace-build .ak-editor-fields {
-      overflow: visible;
-      flex: none;
-    }
     .ak-workspace-build > aside {
       margin-top: 1rem;
     }
@@ -493,7 +485,8 @@ textarea.ak-bio-text:focus-visible {
   }
 
   .ak-input {
-    border: 1px solid var(--theme-border);
+    border: 1px solid
+      color-mix(in srgb, var(--theme-text-muted) 80%, var(--theme-surface));
     background: color-mix(in srgb, var(--theme-surface) 90%, white 10%);
     color: var(--theme-text);
     transition:
@@ -611,16 +604,6 @@ textarea.ak-bio-text:focus-visible {
     outline-offset: 2px;
   }
   .ak-button-save[aria-pressed='true'] {
-    background-color: color-mix(
-      in srgb,
-      var(--theme-accent) 12%,
-      var(--theme-surface)
-    );
-    border-color: color-mix(
-      in srgb,
-      var(--theme-accent) 50%,
-      var(--theme-border)
-    );
     color: var(--theme-accent-strong);
   }
   .ak-button-choice:has(input:disabled) {
@@ -1265,8 +1248,7 @@ textarea.ak-bio-text:focus-visible {
     .auth-panel
     .amplify-passwordfield
     .amplify-field-group__outer-end
-    .amplify-button,
-  .ak-auth-card .confirmation-code-input {
+    .amplify-button {
     background: rgb(22 16 12 / 72%);
     border-color: rgb(245 230 206 / 48%);
     color: #fff1db;
@@ -1307,7 +1289,10 @@ textarea.ak-bio-text:focus-visible {
   }
 
   .auth-panel .ak-auth-glass-secondary,
-  .auth-panel .amplify-button--link:not(.amplify-alert__dismiss) {
+  .auth-panel .amplify-button--link:not(.amplify-alert__dismiss),
+  .auth-panel
+    form[data-amplify-authenticator-confirmsignup]
+    button[type='button']:not(.amplify-alert__dismiss) {
     width: 100%;
     min-height: 2.75rem;
     border: 1px solid var(--theme-border-strong);
@@ -1339,7 +1324,11 @@ textarea.ak-bio-text:focus-visible {
     );
   }
   .ak-auth-card .auth-panel .ak-auth-glass-secondary,
-  .ak-auth-card .auth-panel .amplify-button--link:not(.amplify-alert__dismiss) {
+  .ak-auth-card .auth-panel .amplify-button--link:not(.amplify-alert__dismiss),
+  .ak-auth-card
+    .auth-panel
+    form[data-amplify-authenticator-confirmsignup]
+    button[type='button']:not(.amplify-alert__dismiss) {
     border-color: rgb(245 230 206 / 35%);
     background: rgb(245 230 206 / 9%);
     color: #fff1db;
@@ -1406,55 +1395,10 @@ textarea.ak-bio-text:focus-visible {
     -webkit-user-select: text;
   }
 
-  .confirmation-code-grid {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 0.5rem;
-  }
-
-  .confirmation-code-panel {
-    display: grid;
-    gap: 1rem;
-  }
-
-  .confirmation-code-input {
-    aspect-ratio: 1;
-    width: 100%;
-    min-width: 0;
-    border: 1px solid var(--theme-border);
-    border-radius: 0.75rem;
-    background: var(--theme-surface);
-    color: var(--theme-text);
-    text-align: center;
-    font-size: 1.25rem;
-    font-weight: 700;
-    outline: none;
-    transition:
-      border-color 0.16s ease,
-      box-shadow 0.16s ease;
-  }
-
-  .confirmation-code-input:focus {
-    border-color: var(--theme-accent);
-    box-shadow: 0 0 0 4px var(--theme-focus);
-  }
-
   form[data-amplify-authenticator-confirmsignup]
     input[name='confirmation_code'] {
-    display: none;
-  }
-
-  form[data-amplify-authenticator-confirmsignup]
-    label[for='confirmation_code'] {
-    display: none;
-  }
-
-  form[data-amplify-authenticator-confirmsignup] .amplify-fieldset__legend {
-    display: none;
-  }
-
-  form[data-amplify-authenticator-confirmsignup] .amplify-label {
-    display: none;
+    font-size: 1.25rem;
+    letter-spacing: 0.25em;
   }
 }
 

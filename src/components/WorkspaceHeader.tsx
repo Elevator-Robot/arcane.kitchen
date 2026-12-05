@@ -38,23 +38,16 @@ export default function WorkspaceHeader({
             draggable={false}
             className="ak-brand-mark pointer-events-none"
           />
-          <span className="ak-brand-wordmark">
-            Arcane Kitchen
-            <span className="ak-brand-caption">
-              A gathering of curious cooks
-            </span>
-          </span>
+          <span className="ak-brand-wordmark">Arcane Kitchen</span>
         </button>
         <span className="ak-header-flourish" aria-hidden="true">
           <span /> ✧ <span />
         </span>
         <div className="flex items-center gap-3">
-          {adminWorkspace ? (
+          {adminWorkspace && (
             <span className="ak-admin-access">
               <ShieldCheck size={14} aria-hidden="true" /> Admin
             </span>
-          ) : (
-            <span className="ak-header-note">Pull up a chair.</span>
           )}
           {isAuthenticated ? (
             <ProfileLink

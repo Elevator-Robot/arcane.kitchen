@@ -43,7 +43,7 @@ export default function CommunityHearth({
   onRequestAuth?: () => void;
 }) {
   return (
-    <aside className="ak-community-hearth" aria-label="Community hearth">
+    <aside className="ak-community-hearth" aria-label="Community">
       {featuredRecipe && (
         <section className="ak-featured-recipe" aria-label="Featured recipe">
           <div className="ak-featured-heading">
@@ -130,7 +130,7 @@ export default function CommunityHearth({
                   <strong className="block truncate">{cook.username}</strong>
                   <span>
                     {cook.recipes} {cook.recipes === 1 ? 'recipe' : 'recipes'}{' '}
-                    shared
+                    loaded
                   </span>
                 </span>
                 <ArrowUpRight size={15} aria-hidden="true" />
@@ -157,10 +157,6 @@ export default function CommunityHearth({
           <ArrowUpRight size={15} aria-hidden="true" />
         </button>
       )}
-      <p className="ak-hearth-footnote">
-        Good food. Curious people.
-        <br />A place at the table for everyone.
-      </p>
     </aside>
   );
 }

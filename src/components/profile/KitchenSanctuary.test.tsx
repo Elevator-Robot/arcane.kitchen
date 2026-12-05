@@ -130,7 +130,7 @@ describe('kitchen sanctuary profiles', () => {
     expect(copy).toHaveBeenCalledWith(expect.stringContaining('/u/moon_cook'));
     expect(shareButton).toHaveTextContent('Copied!');
     await interaction.click(
-      screen.getByRole('button', { name: 'update avatar' })
+      screen.getByRole('button', { name: 'Edit name and portrait' })
     );
     const picker = within(screen.getByRole('dialog', { name: 'Who are you?' }));
     expect(
@@ -239,7 +239,7 @@ describe('kitchen sanctuary profiles', () => {
       dialog.queryByRole('button', { name: 'Salem' })
     ).not.toBeInTheDocument();
     await interaction.selectOptions(
-      dialog.getByRole('combobox', { name: 'Pin a signature creation' }),
+      dialog.getByRole('combobox', { name: 'Pinned recipe' }),
       'soup'
     );
     await interaction.click(
@@ -337,7 +337,7 @@ describe('kitchen sanctuary profiles', () => {
       screen.queryByRole('button', { name: 'Reset' })
     ).not.toBeInTheDocument();
     await interaction.selectOptions(
-      screen.getByRole('combobox', { name: 'Pin a signature creation' }),
+      screen.getByRole('combobox', { name: 'Pinned recipe' }),
       ''
     );
     await interaction.click(
@@ -396,7 +396,7 @@ describe('kitchen sanctuary profiles', () => {
       screen.queryByRole('button', { name: 'Edit username' })
     ).not.toBeInTheDocument();
     await interaction.click(
-      screen.getByRole('button', { name: 'update avatar' })
+      screen.getByRole('button', { name: 'Edit name and portrait' })
     );
     await interaction.clear(screen.getByRole('textbox', { name: 'Name' }));
     await interaction.type(
@@ -408,7 +408,7 @@ describe('kitchen sanctuary profiles', () => {
     expect(update).not.toHaveBeenCalled();
     expect(portrait).not.toHaveBeenCalled();
     await interaction.click(
-      screen.getByRole('button', { name: 'update avatar' })
+      screen.getByRole('button', { name: 'Edit name and portrait' })
     );
     expect(screen.getByLabelText('Name', { selector: 'input' })).toHaveValue(
       user.handle
@@ -558,7 +558,7 @@ describe('kitchen sanctuary profiles', () => {
       screen.queryByRole('heading', { name: 'Familiar' })
     ).not.toBeInTheDocument();
     await interaction.click(
-      screen.getByRole('button', { name: 'update avatar' })
+      screen.getByRole('button', { name: 'Edit name and portrait' })
     );
     expect(
       screen.getByRole('dialog', { name: 'Who are you?' })

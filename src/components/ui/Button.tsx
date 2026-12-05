@@ -56,7 +56,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       sm: 'min-h-10 px-3 py-2 text-sm',
       md: 'min-h-11 px-5 py-2.5 text-sm',
       lg: 'min-h-12 px-6 py-3 text-base',
-      icon: 'h-10 w-10 shrink-0 p-2',
+      icon: 'h-11 w-11 shrink-0 p-2',
       none: '',
     };
 

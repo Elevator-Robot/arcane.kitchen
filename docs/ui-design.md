@@ -10,7 +10,8 @@ familiars, and signs give the community its world.
   and restrained bookplate frames. The Wanderer is the neutral default; saved
   signs still theme the application.
 - Almendra for the brand and illustrated banners, Fraunces for recipe titles,
-  Nunito for practical controls and reading copy.
+  Nunito for practical controls and reading copy. Fonts are self-hosted; OFL
+  notices ship in `public/licenses/fonts.txt`. Copy is functional, not promotional.
 - Food-forward cards with author portraits, human-readable durations, and real
   save totals. A local CookingPot illustration handles absent or failed photos.
 - Search stays in the Emporium banner. Community tags sit on the reading surface
@@ -20,12 +21,21 @@ familiars, and signs give the community its world.
 - Banners have no outline or inset frame. Every page shares `ak-page-rail` widths
   and gutters, including profiles, the editor, Backrooms, and recovery screens.
   The editor banner spans its form and preview panes.
+- The page scroll surface spans the viewport, including both outer gutters.
+  Build uses that same native scroller rather than competing form/preview scroll
+  boxes. Fields, horizontal gestures, zoom, and dialogs retain native behavior.
 - `PageBanner` fixes all page/profile banner frames to 200px tall, or 180px below
   640px, with shared crop, padding, title sizing, and corners. Switching profile
   workspaces does not resize the banner.
 - Feed, featured, and profile recipe cards use equal grid tracks and 16:10 photos.
   Profiles use four/three/two/one columns at the common breakpoints, even for short
   collections. A pinned recipe is the first ordinary card with a small badge.
+- Emporium cards share photo, attribution, title, description, and bottom
+  time/save tracks. Edit/Delete controls overlay the photo's top-right corner,
+  keeping ownership and delete confirmation out of the content flow. Mixed
+  ownership and multiline titles keep the same baselines without empty rows.
+- Saved hearts use a filled icon without a tinted selection background or border.
+  Emporium heart controls stay unboxed, including on hover.
 - Sign and familiar artwork share 3:2 frames (160px wide on desktop), and both
   pickers use the same grid and dialog width. Editor photos and compact admin
   thumbnails also use the recipe crop ratio.
@@ -37,8 +47,8 @@ familiars, and signs give the community its world.
   and author filters. Clear tags keeps the search; Clear all filters resets it.
 - Search, selected tags/colors, author, and sort are remembered in sessionStorage
   for the current tab, including refresh.
-- The Community cooks list links to authors represented in the loaded feed, with their
-  actual recipe counts. The sidebar spotlights a recipe selected by an admin,
+- The Community cooks list links to authors represented in loaded recipes and
+  explicitly labels those partial counts as loaded. The sidebar spotlights an admin-selected recipe,
   with its photograph, attribution, preparation time, and an action to open it.
 - Admins change or clear the feature in their profile's Backrooms tab. The persisted selection uses
   `FeaturedRecipe` with admin-only writes and public reads. It resolves outside
@@ -55,17 +65,39 @@ familiars, and signs give the community its world.
 - This is personal cooking progress, kept in `sessionStorage` for this tab.
   Reopening the same recipe restores it. Revised ingredients/instructions clear
   stale progress. Storage failure leaves controls usable.
-- The editor has numbered manuscript sections and a four-part readiness strip.
-  Each item jumps to its relevant form section. Publishing uses the existing
-  required-field checks; the preview updates as the cook writes.
+- The editor has numbered manuscript sections and an untitled three-section
+  rail: Essentials (name/photo), Ingredients, and Method. Downward connectors
+  align with the actual section headings through shared subgrid rows, rather
+  than a detached sticky list. Each item jumps to and focuses its fields,
+  respecting reduced motion. Publishing requires name, photo,
+  ingredients, and a method step; the preview updates as the cook writes.
+- Publish/discard actions stay outside the scroll area, reachable without
+  covering fields. Form/preview columns share one page scroll from 1280px; below
+  that, the preview follows the form. There is no generic preview title, eyebrow,
+  or subtitle. Local autosave shows
+  status. Discard is confirmed, switching editors preserves unfinished work, and
+  synchronous refresh/unmount checkpoints cover the autosave debounce.
 - There is no Drafts page or menu item. `/drafts` redirects to `/build`; the editor
   restores the signed-in owner's latest locally autosaved recipe directly.
+
 - Chef details are collapsed by default and expand downward from A note from the
   chef. Bio, sign, familiar, and quest placeholders share the compact panel.
   Expansion is remembered per cook for this tab. Collapsed content is inert;
   portrait editing opens independently. Bio drafts survive closing/reopening the panel.
 - Profile pin selection appears only in Backrooms under Your profile. The Backrooms
   tab is plain text, and the regular collection has no pin-management button.
+
+### Section-rail references
+
+- [Material UI steppers](https://mui.com/material-ui/react-stepper/) informed
+  connected markers and non-linear, independently editable sections.
+- [USWDS step indicators](https://designsystem.digital.gov/components/step-indicator/)
+  distinguish a linear multi-page wizard from in-page navigation. This editor
+  keeps every field mounted and never locks later sections behind Next buttons.
+- [VA progress navigation](https://design.va.gov/components/form/progress-indicator/navigation)
+  informed explicit completion/current states and keyboard focus after jumps.
+- Completion comes from real recipe requirements, not the last section visited.
+  Optional disclosures and resized fields must not break heading/marker alignment.
 
 ## Implementation
 
@@ -98,6 +130,11 @@ familiars, and signs give the community its world.
 
 ## Verification
 
+- [Public-release review and coordinated pagination rollout](public-release-review.md)
+  documents the current review, browser suite, and outstanding launch gates.
+- `npm run test:browser` runs fictional Playwright/axe journeys at all five
+  supported review widths. Local Chromium can use
+  `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium`. CI saves reports and traces.
 - [Desktop and mobile review screenshots](screenshots/culinary-guild/README.md) show the local demo preview used for PR #114.
 - `npm run build`, `npm run lint`, and `npm run test:run`.
 - `node --test scripts/resolve-ampx-entry.test.cjs scripts/migrate-aws-account.test.cjs`.

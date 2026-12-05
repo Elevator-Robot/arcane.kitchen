@@ -94,11 +94,13 @@
   audit suppression was used. Recheck counts as the advisory database changes;
   keep previews loopback-only and do not process untrusted templates/configuration
   with the toolchain.
-- **Further scale/maintainability:** the feed/save-count/profile hydration still
-  loads complete collections, and `RecipeBuilder.tsx` remains large. Indexed
-  server-side search/paging/count aggregation and smaller feature modules need
-  their own designs. Refresh/unmount before the draft debounce fires is still
-  not guaranteed to persist the latest keystrokes.
+- **Further scale/maintainability:** the public-release branch adds bounded
+  index/cursor browsing, targeted author/statistics hydration, and synchronous
+  draft checkpoints. `RecipeBuilder.tsx` remains large. Shared chronology
+  partitions, sparse searches, count aggregation, real-device behavior, and
+  storage limits still need measurement. See [the UI/pagination review](public-release-review.md)
+  for its coordinated deployment gates; this does not close the native model
+  authorization risks above.
 
 ## Verification
 

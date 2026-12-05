@@ -19,7 +19,6 @@ import {
   Plus,
   Search,
   Share,
-  Sparkles,
   X,
 } from 'lucide-react';
 import dayjs from 'dayjs';
@@ -28,12 +27,14 @@ import { getRecipeImageSource } from '../utils/recipeImages';
 import { randomMerlinColor } from '../theme/merlinPalette';
 import {
   deleteRecipeDraft,
+  checkpointRecipeDraft,
   EMPTY_RECIPE_DRAFT,
   isRecipeDraftEmpty,
   loadRecipeDraftsForOwner,
   saveRecipeDraft,
   type RecipeDraft,
   type RecipeIngredientDraft,
+  type SaveRecipeDraftInput,
 } from '../utils/recipeDrafts';
 import {
   buildSuggestedUsername,
@@ -57,10 +58,12 @@ import {
   upsertUserProfile,
   validateProfileIdentity,
   type UserProfile,
+  userProfileFromBackend,
 } from '../utils/userProfiles';
 import UserProfileView from './UserProfileView';
 import WorkspaceHeader from './WorkspaceHeader';
 import WorkspaceFooter from './WorkspaceFooter';
+import WorkspaceScroll from './WorkspaceScroll';
 import RecipeTagFilters from './RecipeTagFilters';
 import CommunityHearth, { type FeaturedRecipeSummary } from './CommunityHearth';
 import { readFeaturedRecipe } from '../utils/featuredRecipe';
@@ -93,6 +96,14 @@ import {
 import { syncProfileToCognito } from '../utils/cognitoProfileSync';
 import { getUserFacingErrorMessage } from '../utils/userFacingErrors';
 import { listAllModelPages, requireModelResult } from '../utils/modelPages';
+import {
+  browseCollection,
+  hasBrowseApi,
+  mergeCollectionRows,
+  iterateCollectionPages,
+  type BrowseRequest,
+} from '../utils/browseCollection';
+import CollectionContinuation from './CollectionContinuation';
 import {
   formatRecipeIngredient,
   loadRecipeIngredients,
@@ -169,6 +180,10 @@ interface CommentItemProps {
   replyingTo: string | null;
   editingCommentId: string | null;
   setEditingCommentId: (id: string | null) => void;
+  onLoadReplies?: () => void;
+  repliesLoaded?: boolean;
+  repliesLoading?: boolean;
+  repliesHaveMore?: boolean;
 }
 
 const CommentItem: React.FC<CommentItemProps> = ({
@@ -183,6 +198,10 @@ const CommentItem: React.FC<CommentItemProps> = ({
   replyingTo,
   editingCommentId,
   setEditingCommentId,
+  onLoadReplies,
+  repliesLoaded = false,
+  repliesLoading = false,
+  repliesHaveMore = false,
 }) => {
   const [editValue, setEditValue] = useState(comment.content);
   const isOwner = currentUserId === comment.userId;
@@ -298,6 +317,28 @@ const CommentItem: React.FC<CommentItemProps> = ({
             >
               Reply
             </button>
+            {onLoadReplies && (!repliesLoaded || repliesHaveMore) && (
+              <button
+                type="button"
+                disabled={repliesLoading}
+                onClick={onLoadReplies}
+                className="ak-button-ghost rounded-lg px-3 py-1.5 text-xs"
+              >
+                {repliesLoading
+                  ? 'Loading replies…'
+                  : repliesLoaded
+                    ? 'Load more replies'
+                    : 'View replies'}
+              </button>
+            )}
+            {onLoadReplies &&
+              repliesLoaded &&
+              !replies.length &&
+              !repliesHaveMore && (
+                <span className="self-center text-xs text-[var(--theme-text-muted)]">
+                  No replies
+                </span>
+              )}
           </div>
         )}
       </div>
@@ -329,7 +370,7 @@ interface FeedRecipeCardProps {
   recipe: FeedRecipe;
   isFavorited: boolean;
   isPendingFavorite: boolean;
-  saveCount: number;
+  saveCount?: number;
   onOpenRecipe: (recipe: FeedRecipe) => void;
   onToggleFavorite: (recipeId: string) => void;
   onEditRecipe?: (recipeId: string, recipeOwnerId: string) => void;
@@ -369,6 +410,42 @@ const FeedRecipeCard: React.FC<FeedRecipeCardProps> = ({
         alt={recipe.name}
         className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.035]"
       />
+      {isAuthenticated && currentUserId && recipe.ownerId === currentUserId && (
+        <div className="ak-card-owner-actions">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={(event) => {
+              event.stopPropagation();
+              void onEditRecipe?.(recipe.id, recipe.ownerId);
+            }}
+            disabled={loadingEditRecipeId === recipe.id}
+            className="ak-button-on-dark"
+          >
+            {loadingEditRecipeId === recipe.id ? 'Opening...' : 'Edit'}
+          </Button>
+          <Button
+            variant={
+              armedDeleteRecipeIds?.has(recipe.id) ? 'danger' : 'secondary'
+            }
+            size="sm"
+            onClick={(event) => {
+              event.stopPropagation();
+              void onDeleteRecipe?.(recipe.id, recipe.ownerId);
+            }}
+            disabled={deletingRecipeIds?.has(recipe.id)}
+            className={
+              armedDeleteRecipeIds?.has(recipe.id) ? '' : 'ak-button-on-dark'
+            }
+          >
+            {deletingRecipeIds?.has(recipe.id)
+              ? 'Deleting...'
+              : armedDeleteRecipeIds?.has(recipe.id)
+                ? 'Delete permanently'
+                : 'Delete'}
+          </Button>
+        </div>
+      )}
       <div className="ak-photo-caption">
         {recipe.tags[0] && (
           <span className="ak-photo-tag">{recipe.tags[0]}</span>
@@ -418,7 +495,9 @@ const FeedRecipeCard: React.FC<FeedRecipeCardProps> = ({
               event.stopPropagation();
               void onToggleFavorite(recipe.id);
             }}
-            disabled={isPendingFavorite}
+            disabled={
+              isPendingFavorite || (isAuthenticated && saveCount == null)
+            }
             aria-pressed={isFavorited}
             aria-label={
               isFavorited ? `Unsave ${recipe.name}` : `Save ${recipe.name}`
@@ -430,40 +509,10 @@ const FeedRecipeCard: React.FC<FeedRecipeCardProps> = ({
               fill={isFavorited ? 'currentColor' : 'none'}
               aria-hidden="true"
             />
-            <span>{saveCount}</span>
+            <span>{saveCount ?? '—'}</span>
           </button>
         </span>
       </div>
-      {isAuthenticated && currentUserId && recipe.ownerId === currentUserId && (
-        <div className="mt-4 flex flex-wrap gap-2 border-t border-[var(--theme-border)] pt-3">
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              void onEditRecipe?.(recipe.id, recipe.ownerId);
-            }}
-            disabled={loadingEditRecipeId === recipe.id}
-            className="ak-button-secondary rounded-lg px-3 py-2 text-xs disabled:opacity-60"
-          >
-            {loadingEditRecipeId === recipe.id ? 'Opening...' : 'Edit'}
-          </button>
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              void onDeleteRecipe?.(recipe.id, recipe.ownerId);
-            }}
-            disabled={deletingRecipeIds?.has(recipe.id)}
-            className={`rounded-lg px-3 py-2 text-xs disabled:opacity-60 ${armedDeleteRecipeIds?.has(recipe.id) ? 'ak-button-danger' : 'ak-button-danger-soft'}`}
-          >
-            {deletingRecipeIds?.has(recipe.id)
-              ? 'Deleting...'
-              : armedDeleteRecipeIds?.has(recipe.id)
-                ? 'Delete permanently'
-                : 'Delete'}
-          </button>
-        </div>
-      )}
     </div>
   </article>
 );
@@ -512,54 +561,6 @@ const normalizeTag = (value: string) => {
   if (!trimmed) return '';
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 };
-
-const TAG_CATEGORIES: Record<string, string[]> = {
-  Diet: [
-    'Vegetarian',
-    'Vegan',
-    'Gluten-Free',
-    'Dairy-Free',
-    'Keto',
-    'Paleo',
-    'Low-Carb',
-    'Nut-Free',
-    'Whole30',
-    'Sugar-Free',
-  ],
-  'Meal Type': [
-    'Breakfast',
-    'Lunch',
-    'Dinner',
-    'Dessert',
-    'Snack',
-    'Appetizer',
-    'Brunch',
-    'Side',
-  ],
-  Cuisine: [
-    'Italian',
-    'Mexican',
-    'Thai',
-    'Japanese',
-    'Indian',
-    'Mediterranean',
-    'Chinese',
-    'French',
-    'American',
-    'Korean',
-    'Middle Eastern',
-    'Vietnamese',
-  ],
-  Season: ['Spring', 'Summer', 'Fall', 'Winter'],
-  Difficulty: ['Easy', 'Medium', 'Hard'],
-};
-
-const tagCategoryMap = new Map<string, string>();
-for (const [category, tags] of Object.entries(TAG_CATEGORIES)) {
-  for (const tag of tags) {
-    tagCategoryMap.set(tag.toLowerCase(), category);
-  }
-}
 
 const buildRecipeFingerprint = (draft: RecipeDraft) => {
   const ingredientParts = draft.ingredients
@@ -643,6 +644,24 @@ const getBackendRating = (ratings?: unknown[] | null) => {
   return averageRating(scores);
 };
 
+const toFeedRecipe = async (row: any): Promise<FeedRecipe> => ({
+  id: row.id,
+  ownerId: row.ownerId || '',
+  name: row.name,
+  author: row.createdBy || 'Cook',
+  createdAt: row.createdAt,
+  description: row.description || '',
+  notes: row.notes || '',
+  image: await getRecipeImageSource(row.imageUrl),
+  time: row.prepTime || '',
+  rating: getBackendRating(row.ratings),
+  saves: 'New',
+  tags: row.tags?.filter(Boolean) || [],
+  instructions: row.instructions?.filter(Boolean) || [],
+  ingredients: row.ingredients,
+  utensils: row.utensils?.filter(Boolean) || [],
+});
+
 const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   isAuthenticated,
   isAdmin = false,
@@ -718,6 +737,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   const [discoverQuery, setDiscoverQuery] = useState(
     initialDiscoverPreferences.query
   );
+  const discoverInputRef = useRef<HTMLInputElement>(null);
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(
     initialDiscoverPreferences.sort
   );
@@ -735,6 +755,24 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   const [isLoadingFeed, setIsLoadingFeed] = useState(true);
   const feedLoadRequestRef = useRef(0);
   const feedHasSettledRef = useRef(false);
+  const [feedNextToken, setFeedNextToken] = useState<string | null>(null);
+  const feedMoreInFlightRef = useRef(false);
+  const feedTokensRef = useRef(new Set<string>());
+  const [collectionPages, setCollectionPages] = useState<
+    Record<string, { ids: string[]; nextToken: string | null }>
+  >({});
+  const [collectionIds, setCollectionIds] = useState<string[]>([]);
+  const collectionPagesRef = useRef(collectionPages);
+  collectionPagesRef.current = collectionPages;
+  const previousCollectionScope = useRef({ key: '', request: '' });
+  const failedFeedTokenRef = useRef<string | undefined>();
+  useEffect(() => {
+    setCollectionPages((old) =>
+      Object.fromEntries(
+        Object.entries(old).filter(([key]) => !key.startsWith('saved:'))
+      )
+    );
+  }, [currentUser?.userId]);
   const [isPublishing, setIsPublishing] = useState(false);
   const [deletingRecipeIds, setDeletingRecipeIds] = useState<Set<string>>(
     () => new Set()
@@ -758,6 +796,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   const favoriteRecordIdsRef = useRef(new Map<string, string[]>());
   const favoriteWritesRef = useRef(new Set<string>());
   const favoriteRevisionRef = useRef(0);
+  const statsOwnerRef = useRef('');
+  const statsLoadedRef = useRef(new Set<string>());
+  const [statsReload, setStatsReload] = useState(0);
+  const [statsError, setStatsError] = useState('');
+  const [favoriteError, setFavoriteError] = useState('');
   const [pendingFavoriteRecipeIds, setPendingFavoriteRecipeIds] = useState<
     Set<string>
   >(() => new Set());
@@ -798,6 +841,17 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [commentInput, setCommentInput] = useState('');
   const [loadingComments, setLoadingComments] = useState(false);
+  const [commentsNextToken, setCommentsNextToken] = useState<
+    Record<string, string | null>
+  >({});
+  const [replyPages, setReplyPages] = useState<
+    Record<
+      string,
+      { loaded: boolean; loading: boolean; nextToken: string | null }
+    >
+  >({});
+  const commentPagesInFlight = useRef(new Map<string, number>());
+  const commentPageTokens = useRef(new Map<string, Set<string>>());
   const [commentError, setCommentError] = useState('');
   const [postingComment, setPostingComment] = useState(false);
   const commentWritesRef = useRef(new Set<string>());
@@ -824,6 +878,16 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   );
   const draftSaveInFlightRef = useRef<Promise<unknown>>(Promise.resolve());
   const [draftHydrated, setDraftHydrated] = useState(false);
+  const [draftSaveStatus, setDraftSaveStatus] = useState<
+    'idle' | 'saving' | 'saved' | 'error'
+  >('idle');
+  const latestDraftRef = useRef<SaveRecipeDraftInput | null>(null);
+  const [showDiscardDraft, setShowDiscardDraft] = useState(false);
+  const [discardingDraft, setDiscardingDraft] = useState(false);
+  const recipePhotoInputRef = useRef<HTMLInputElement>(null);
+  const imageReadRequestRef = useRef(0);
+  const [isReadingPhoto, setIsReadingPhoto] = useState(false);
+  const draftOwnerRef = useRef<string | null>(null);
   const tagColorsRef = useRef<Record<string, string>>({});
   const getTagColor = (tag: string) => {
     const key = tag.trim().toLowerCase();
@@ -917,6 +981,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
+      if (hasBrowseApi(client)) return;
       const profiles = await listUserProfilesFromBackend(
         client,
         isAuthenticated ? 'userPool' : 'identityPool'
@@ -948,7 +1013,10 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   const [isProfileRouteLoading, setIsProfileRouteLoading] = useState(
     Boolean(requestedProfileKey)
   );
+  const [profileRouteError, setProfileRouteError] = useState('');
+  const [profileLookupRevision, setProfileLookupRevision] = useState(0);
   useEffect(() => {
+    setProfileRouteError('');
     if (!requestedProfileKey) {
       setProfileRouteProfile(null);
       setProfileRouteUsername(null);
@@ -979,26 +1047,44 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     void getUserProfileByUsername(
       normalized,
       client,
-      isAuthenticated ? 'userPool' : 'identityPool'
-    ).then((profile) => {
-      if (cancelled) return;
-      setProfileRouteProfile(profile);
-      setIsProfileRouteLoading(false);
-      if (profile) {
-        setBackendProfilesByUsername((previous) => ({
-          ...previous,
-          [sanitizeUsername(profile.username)]: profile,
-        }));
-        setBackendProfilesByUserId((previous) => ({
-          ...previous,
-          [String(profile.userId)]: profile,
-        }));
-      }
-    });
+      isAuthenticated ? 'userPool' : 'identityPool',
+      true
+    )
+      .then((profile) => {
+        if (cancelled) return;
+        setProfileRouteProfile(profile);
+        setIsProfileRouteLoading(false);
+        if (profile) {
+          setBackendProfilesByUsername((previous) => ({
+            ...previous,
+            [sanitizeUsername(profile.username)]: profile,
+          }));
+          setBackendProfilesByUserId((previous) => ({
+            ...previous,
+            [String(profile.userId)]: profile,
+          }));
+        }
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        console.error('Could not load the requested profile:', error);
+        setIsProfileRouteLoading(false);
+        setProfileRouteError(
+          getUserFacingErrorMessage(
+            error,
+            'This profile could not be loaded. Please try again.'
+          )
+        );
+      });
     return () => {
       cancelled = true;
     };
-  }, [requestedProfileKey, localProfiles, isAuthenticated]);
+  }, [
+    requestedProfileKey,
+    localProfiles,
+    isAuthenticated,
+    profileLookupRevision,
+  ]);
 
   const isViewingExternalProfile =
     currentView === 'Profile' &&
@@ -1014,10 +1100,22 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     requestedProfileKey === sanitizeUsername(activeUsername);
   const creatorName = activeUsername ? `@${activeUsername}` : 'Guest cook';
 
-  // Repair legacy records and keep the denormalized author label aligned with
-  // the owner handle whenever the current user's profile is loaded or renamed.
+  // A rename reconciles the owner's records in bounded pages. Initial login
+  // hydrates author labels from UserProfile instead of scanning every recipe.
   const syncedCreatorNameRef = useRef<string | null>(null);
+  const syncedCreatorOwnerRef = useRef<string | null>(null);
   useEffect(() => {
+    if (
+      hasBrowseApi(client) &&
+      currentUserId &&
+      activeUsername &&
+      (syncedCreatorOwnerRef.current !== currentUserId ||
+        syncedCreatorNameRef.current === null)
+    ) {
+      syncedCreatorOwnerRef.current = currentUserId;
+      syncedCreatorNameRef.current = creatorName;
+      return;
+    }
     if (
       !currentUserId ||
       !activeUsername ||
@@ -1027,6 +1125,35 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     }
     syncedCreatorNameRef.current = creatorName;
     void (async () => {
+      if (hasBrowseApi(client)) {
+        for await (const page of iterateCollectionPages(client, {
+          collection: 'ownedRecipes',
+          limit: 24,
+        })) {
+          if (currentUserIdRef.current !== currentUserId) return;
+          const changed = page.filter(
+            (recipe) =>
+              recipe.ownerId === currentUserId &&
+              recipe.createdBy !== creatorName
+          );
+          for (let offset = 0; offset < changed.length; offset += 4) {
+            if (currentUserIdRef.current !== currentUserId) return;
+            await Promise.all(
+              changed
+                .slice(offset, offset + 4)
+                .map(async (recipe) =>
+                  requireModelResult(
+                    await client.models.Recipe.update(
+                      { id: recipe.id, createdBy: creatorName },
+                      { authMode: 'userPool' }
+                    )
+                  )
+                )
+            );
+          }
+        }
+        return;
+      }
       const result = await listAllModelPages<any>((nextToken) =>
         client.models.Recipe.list({
           filter: { ownerId: { eq: currentUserId } },
@@ -1073,6 +1200,9 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     setCommentError('');
     setLoadingComments(false);
     setPostingComment(false);
+    setReplyPages({});
+    setCommentsNextToken({});
+    commentPageTokens.current.clear();
     justClosedRecipeIdRef.current = expandedRecipeId;
     setShowRecipeImageLightbox(false);
     setExpandedRecipeId(null);
@@ -1123,6 +1253,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   );
 
   useEffect(() => {
+    draftOwnerRef.current = null;
+    imageReadRequestRef.current += 1;
+    setIsReadingPhoto(false);
+    latestDraftRef.current = null;
+    setDraftSaveStatus('idle');
     if (!currentUserId) {
       setDraftId(null);
       setDraftImageDataUrl(null);
@@ -1146,6 +1281,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
           ? await getRecipeImageSource(latest.draft.imageUrl)
           : neutralImagePlaceholder);
       if (cancelled) return;
+      draftOwnerRef.current = currentUserId;
       setDraft(latest?.draft || EMPTY_RECIPE_DRAFT);
       setDraftId(latest?.id || null);
       setDraftImageDataUrl(latest?.imageDataUrl || null);
@@ -1387,101 +1523,309 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
 
   const isEditingRecipe = Boolean(editingRecipeId);
 
-  const loadRecipes = useCallback(async () => {
-    const requestId = ++feedLoadRequestRef.current;
-    setIsLoadingFeed(true);
-    setFeedError('');
+  const [debouncedDiscoverQuery, setDebouncedDiscoverQuery] =
+    useState(discoverQuery);
+  useEffect(() => {
+    const timer = setTimeout(
+      () => setDebouncedDiscoverQuery(discoverQuery),
+      250
+    );
+    return () => clearTimeout(timer);
+  }, [discoverQuery]);
+  const savedCollectionActive =
+    new URLSearchParams(location.search).get('collection') === 'saved';
+  const profileCollectionOwner = isViewingOwnProfile
+    ? currentUserId
+    : profileRouteUsername === requestedProfileKey
+      ? profileRouteProfile?.userId
+      : null;
+  const recipeCollectionRequest = useMemo<BrowseRequest | null>(() => {
+    if (!hasBrowseApi(client)) return null;
+    const routeView = viewForPath(location.pathname);
+    if (routeView === 'Profile') {
+      if (!profileCollectionOwner) return null;
+      return isViewingOwnProfile && savedCollectionActive
+        ? { collection: 'saved', order: 'desc', limit: 24 }
+        : {
+            collection: 'recipes',
+            ownerId: profileCollectionOwner,
+            order: 'desc',
+            limit: 24,
+          };
+    }
+    if (routeView !== 'Discover') return null;
+    return {
+      collection: 'recipes',
+      query: debouncedDiscoverQuery.replace(/(^|\s)@/g, '$1'),
+      tags: [...activeTags.keys()].sort(),
+      order: sortOrder,
+      limit: 24,
+      ...(activeAuthor ? { author: activeAuthor } : {}),
+    };
+  }, [
+    location.pathname,
+    isViewingOwnProfile,
+    savedCollectionActive,
+    profileCollectionOwner,
+    debouncedDiscoverQuery,
+    activeTags,
+    sortOrder,
+    activeAuthor,
+  ]);
+  const collectionKey = recipeCollectionRequest
+    ? recipeCollectionRequest.collection === 'saved'
+      ? `saved:${currentUserId}`
+      : recipeCollectionRequest.ownerId
+        ? `owner:${recipeCollectionRequest.ownerId}`
+        : 'community'
+    : '';
+  const collectionKeyRef = useRef(collectionKey);
+  collectionKeyRef.current = collectionKey;
 
-    try {
-      const authModes: Array<'userPool' | 'identityPool'> = isAuthenticated
-        ? ['userPool', 'identityPool']
-        : ['identityPool'];
-
-      let data: Awaited<ReturnType<typeof client.models.Recipe.list>>['data'] =
-        [];
-      let errors: Awaited<
-        ReturnType<typeof client.models.Recipe.list>
-      >['errors'] = undefined;
-
-      for (const authMode of authModes) {
-        const result = await listAllModelPages<any>((nextToken) =>
-          client.models.Recipe.list({ authMode, nextToken })
-        );
-        data = result.data;
-        errors = result.errors;
-
-        if (!errors?.length) break;
-
-        const isNotAuthorized = errors.some((error: any) =>
-          error.message.toLowerCase().includes('not authorized')
-        );
-
-        if (!isNotAuthorized || authMode === authModes[authModes.length - 1]) {
-          break;
+  const loadRecipes = useCallback(
+    async (nextToken?: string) => {
+      if (hasBrowseApi(client)) {
+        if (
+          !recipeCollectionRequest ||
+          (nextToken && feedMoreInFlightRef.current)
+        ) {
+          if (!recipeCollectionRequest) setIsLoadingFeed(false);
+          return;
         }
-      }
-
-      if (errors?.length) {
-        const errorMessage = errors
-          .map((error: any) => error.message)
-          .join(', ');
-        throw new Error(errorMessage);
-      }
-
-      if (!data.length) {
-        if (requestId === feedLoadRequestRef.current) setFeedRecipes([]);
+        if (nextToken) feedMoreInFlightRef.current = true;
+        const requestId = ++feedLoadRequestRef.current;
+        const key = collectionKey;
+        failedFeedTokenRef.current = nextToken;
+        setIsLoadingFeed(true);
+        setFeedError('');
+        try {
+          const page = await browseCollection(
+            client,
+            { ...recipeCollectionRequest, ...(nextToken ? { nextToken } : {}) },
+            isAuthenticated ? 'userPool' : 'identityPool'
+          );
+          if (
+            requestId !== feedLoadRequestRef.current ||
+            key !== collectionKeyRef.current
+          )
+            return;
+          if (!nextToken) feedTokensRef.current.clear();
+          if (page.nextToken && feedTokensRef.current.has(page.nextToken))
+            throw new Error(
+              'The collection cursor repeated. Refresh and try again.'
+            );
+          if (page.nextToken) feedTokensRef.current.add(page.nextToken);
+          const recipes = await Promise.all(
+            page.items
+              .filter((row) => row.id && row.name && !row.isHidden)
+              .map(toFeedRecipe)
+          );
+          if (requestId !== feedLoadRequestRef.current) return;
+          setFeedRecipes((old) => mergeCollectionRows(old, recipes));
+          setCollectionIds((old) => [
+            ...new Set([
+              ...(nextToken ? old : []),
+              ...recipes.map((recipe) => recipe.id),
+            ]),
+          ]);
+          setCollectionPages((old) => ({
+            ...old,
+            [key]: {
+              ids: [
+                ...new Set([
+                  ...(nextToken ? old[key]?.ids || [] : []),
+                  ...recipes.map((recipe) => recipe.id),
+                ]),
+              ],
+              nextToken: page.nextToken,
+            },
+          }));
+          setFeedNextToken(page.nextToken);
+          if (page.profiles?.length) {
+            const indexed = indexUserProfiles(
+              page.profiles.map((row) => userProfileFromBackend(row as any))
+            );
+            setBackendProfilesByUserId((old) => ({
+              ...old,
+              ...indexed.byUserId,
+            }));
+            setBackendProfilesByUsername((old) => ({
+              ...old,
+              ...indexed.byUsername,
+            }));
+          }
+        } catch (error) {
+          console.error('Could not load recipe page:', error);
+          if (requestId === feedLoadRequestRef.current) {
+            failedFeedTokenRef.current = nextToken;
+            setFeedError(
+              getUserFacingErrorMessage(
+                error,
+                'Recipes could not be loaded. Please try again.'
+              )
+            );
+          }
+        } finally {
+          if (requestId === feedLoadRequestRef.current) {
+            setIsLoadingFeed(false);
+            feedHasSettledRef.current = true;
+          }
+          if (nextToken) feedMoreInFlightRef.current = false;
+        }
         return;
       }
+      const requestId = ++feedLoadRequestRef.current;
+      setIsLoadingFeed(true);
+      setFeedError('');
 
-      const recipes = await Promise.all(
-        data
-          .filter((recipe: any) => recipe.id && recipe.name && !recipe.isHidden)
-          .map(async (recipe: any) => {
-            return {
-              id: recipe.id as string,
-              ownerId: recipe.ownerId || '',
-              name: recipe.name,
-              author: recipe.createdBy || 'Arcane cook',
-              createdAt: recipe.createdAt
-                ? String(recipe.createdAt)
-                : undefined,
-              description: recipe.description || 'No description yet.',
-              notes: recipe.notes || '',
-              image: await getRecipeImageSource(recipe.imageUrl),
-              time: recipe.prepTime || 'Prep time open',
-              rating: getBackendRating(recipe.ratings),
-              saves: 'New',
-              tags: (recipe.tags?.filter(Boolean) as string[]) ?? [],
-              instructions:
-                (recipe.instructions?.filter(Boolean) as string[]) ?? [],
-              ingredients: recipe.ingredients,
-              utensils: (recipe.utensils?.filter(Boolean) as string[]) ?? [],
-            };
-          })
-      );
+      try {
+        const authModes: Array<'userPool' | 'identityPool'> = isAuthenticated
+          ? ['userPool', 'identityPool']
+          : ['identityPool'];
 
-      if (requestId === feedLoadRequestRef.current) setFeedRecipes(recipes);
-    } catch (error) {
-      console.error('Failed to load recipes:', error);
-      if (requestId === feedLoadRequestRef.current) {
-        setFeedError(
-          getUserFacingErrorMessage(
-            error,
-            'Recipes are temporarily unavailable. Please try again.'
-          )
+        let data: Awaited<
+          ReturnType<typeof client.models.Recipe.list>
+        >['data'] = [];
+        let errors: Awaited<
+          ReturnType<typeof client.models.Recipe.list>
+        >['errors'] = undefined;
+
+        for (const authMode of authModes) {
+          const result = await listAllModelPages<any>((nextToken) =>
+            client.models.Recipe.list({ authMode, nextToken })
+          );
+          data = result.data;
+          errors = result.errors;
+
+          if (!errors?.length) break;
+
+          const isNotAuthorized = errors.some((error: any) =>
+            error.message.toLowerCase().includes('not authorized')
+          );
+
+          if (
+            !isNotAuthorized ||
+            authMode === authModes[authModes.length - 1]
+          ) {
+            break;
+          }
+        }
+
+        if (errors?.length) {
+          const errorMessage = errors
+            .map((error: any) => error.message)
+            .join(', ');
+          throw new Error(errorMessage);
+        }
+
+        if (!data.length) {
+          if (requestId === feedLoadRequestRef.current) setFeedRecipes([]);
+          return;
+        }
+
+        const recipes = await Promise.all(
+          data
+            .filter(
+              (recipe: any) => recipe.id && recipe.name && !recipe.isHidden
+            )
+            .map(async (recipe: any) => {
+              return {
+                id: recipe.id as string,
+                ownerId: recipe.ownerId || '',
+                name: recipe.name,
+                author: recipe.createdBy || 'Arcane cook',
+                createdAt: recipe.createdAt
+                  ? String(recipe.createdAt)
+                  : undefined,
+                description: recipe.description || 'No description yet.',
+                notes: recipe.notes || '',
+                image: await getRecipeImageSource(recipe.imageUrl),
+                time: recipe.prepTime || '',
+                rating: getBackendRating(recipe.ratings),
+                saves: 'New',
+                tags: (recipe.tags?.filter(Boolean) as string[]) ?? [],
+                instructions:
+                  (recipe.instructions?.filter(Boolean) as string[]) ?? [],
+                ingredients: recipe.ingredients,
+                utensils: (recipe.utensils?.filter(Boolean) as string[]) ?? [],
+              };
+            })
         );
+
+        if (requestId === feedLoadRequestRef.current) setFeedRecipes(recipes);
+      } catch (error) {
+        console.error('Failed to load recipes:', error);
+        if (requestId === feedLoadRequestRef.current) {
+          setFeedError(
+            getUserFacingErrorMessage(
+              error,
+              'Recipes are temporarily unavailable. Please try again.'
+            )
+          );
+        }
+      } finally {
+        if (requestId === feedLoadRequestRef.current) {
+          feedHasSettledRef.current = true;
+          setIsLoadingFeed(false);
+        }
       }
-    } finally {
-      if (requestId === feedLoadRequestRef.current) {
-        feedHasSettledRef.current = true;
-        setIsLoadingFeed(false);
-      }
-    }
-  }, [isAuthenticated]);
+    },
+    [isAuthenticated, recipeCollectionRequest, collectionKey]
+  );
 
   useEffect(() => {
-    loadRecipes();
-  }, [loadRecipes, adminRevision]);
+    if (hasBrowseApi(client)) {
+      ++feedLoadRequestRef.current;
+      feedMoreInFlightRef.current = false;
+      const previous = previousCollectionScope.current;
+      const request = JSON.stringify(recipeCollectionRequest);
+      if (previous.key !== collectionKey) {
+        const cached = collectionPagesRef.current[collectionKey];
+        setCollectionIds(cached?.ids || []);
+        feedHasSettledRef.current = Boolean(cached);
+      }
+      if (previous.request !== request) setFeedNextToken(null);
+      previousCollectionScope.current = { key: collectionKey, request };
+    }
+    void loadRecipes();
+  }, [loadRecipes, adminRevision, collectionKey, recipeCollectionRequest]);
+
+  const profilePin = normalizeKitchenIdentity(
+    isViewingOwnProfile
+      ? activeProfile?.kitchenIdentity
+      : profileRouteProfile?.kitchenIdentity
+  ).signatureRecipeId;
+  const [resolvedProfilePin, setResolvedProfilePin] = useState('');
+  useEffect(() => {
+    setResolvedProfilePin('');
+    if (!hasBrowseApi(client) || !profilePin || !profileCollectionOwner) return;
+    let cancelled = false;
+    void client.models.Recipe.get(
+      { id: profilePin },
+      { authMode: isAuthenticated ? 'userPool' : 'identityPool' }
+    )
+      .then(async (result: any) => {
+        const row = result.data;
+        if (
+          result.errors?.length ||
+          !row ||
+          row.isHidden ||
+          row.ownerId !== profileCollectionOwner
+        )
+          return;
+        const recipe = await toFeedRecipe(row);
+        if (!cancelled) {
+          setFeedRecipes((old) => mergeCollectionRows(old, [recipe]));
+          setResolvedProfilePin(recipe.id);
+        }
+      })
+      .catch((error: unknown) =>
+        console.error('Could not resolve pinned recipe:', error)
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [profilePin, profileCollectionOwner, isAuthenticated, adminRevision]);
 
   const previousAuthenticatedRef = useRef(isAuthenticated);
 
@@ -1581,7 +1925,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             description: recipe.description || 'No description yet.',
             notes: recipe.notes || '',
             image: await getRecipeImageSource(recipe.imageUrl),
-            time: recipe.prepTime || 'Prep time open',
+            time: recipe.prepTime || '',
             rating: getBackendRating(recipe.ratings),
             saves: 'New',
             tags: (recipe.tags?.filter(Boolean) as string[]) ?? [],
@@ -1666,6 +2010,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   }, [isAuthenticated]);
 
   useEffect(() => {
+    if (hasBrowseApi(client)) return;
     let isCancelled = false;
     const revision = ++favoriteRevisionRef.current;
     favoritesReadyRef.current = false;
@@ -1748,6 +2093,82 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     };
   }, [isAuthenticated, currentUserId, adminRevision]);
 
+  const statsIdsKey = [
+    ...new Set([
+      ...collectionIds,
+      ...rawFeedRecipes
+        .filter((row) => row.ownerId === profileCollectionOwner)
+        .map((row) => row.id),
+      ...(expandedRecipeId ? [expandedRecipeId] : []),
+    ]),
+  ]
+    .sort()
+    .join('|');
+  useEffect(() => {
+    if (!hasBrowseApi(client)) return;
+    let cancelled = false;
+    const ownerKey = `${isAuthenticated ? currentUserId : 'guest'}:${adminRevision}:${statsReload}`;
+    const sameOwner = statsOwnerRef.current === ownerKey;
+    if (!sameOwner) {
+      statsOwnerRef.current = ownerKey;
+      ++favoriteRevisionRef.current;
+      statsLoadedRef.current.clear();
+      favoritesReadyRef.current = false;
+      favoriteRecordIdsRef.current.clear();
+      setFavoriteRecipeIds(new Set());
+      setRecipeSaves({});
+      setPendingFavoriteRecipeIds(new Set());
+      setFavoriteError('');
+    }
+    setStatsError('');
+    const revision = favoriteRevisionRef.current;
+    const load = async () => {
+      const ids = statsIdsKey
+        .split('|')
+        .filter((id) => id && !statsLoadedRef.current.has(id));
+      const counts: Record<string, number> = {};
+      const own = new Map<string, string[]>();
+      for (let offset = 0; offset < ids.length; offset += 24) {
+        const result = await browseCollection(
+          client,
+          { collection: 'stats', recipeIds: ids.slice(offset, offset + 24) },
+          isAuthenticated ? 'userPool' : 'identityPool'
+        );
+        if (cancelled || revision !== favoriteRevisionRef.current) return;
+        for (const row of result.items) {
+          counts[row.id] = row.count;
+          own.set(row.id, row.ownIds || []);
+        }
+      }
+      if (cancelled) return;
+      setRecipeSaves((old) => ({ ...old, ...counts }));
+      for (const [id, ownIds] of own)
+        favoriteRecordIdsRef.current.set(id, ownIds);
+      for (const id of Object.keys(counts)) statsLoadedRef.current.add(id);
+      setFavoriteOwnerId(currentUserId);
+      setFavoriteRecipeIds((old) => {
+        const next = new Set(old);
+        for (const [id, ownIds] of own) {
+          if (ownIds.length) next.add(id);
+          else next.delete(id);
+        }
+        return next;
+      });
+      favoritesReadyRef.current = true;
+    };
+    void load().catch((error) => {
+      console.error('Could not load recipe save totals:', error);
+      if (!cancelled && revision === favoriteRevisionRef.current)
+        setStatsError(
+          'Save counts and your saved selections could not be loaded.'
+        );
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Account changes reset membership; each subsequent page reconciles only its records.
+  }, [statsIdsKey, currentUserId, isAuthenticated, adminRevision, statsReload]);
+
   useEffect(() => {
     const timeouts = deleteArmTimeoutsRef.current;
     return () => {
@@ -1766,11 +2187,78 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   }, [imagePreviewUrl]);
 
   useEffect(() => {
-    if (!draftHydrated || !isAuthenticated || !currentUserId || isPublishing) {
+    if (!isPublishing) {
+      latestDraftRef.current =
+        draftHydrated &&
+        isAuthenticated &&
+        currentUserId &&
+        draftOwnerRef.current === currentUserId &&
+        draftId &&
+        (!isRecipeDraftEmpty(draft) || draftImageDataUrl)
+          ? {
+              ownerId: currentUserId,
+              draft,
+              editingRecipeId,
+              imageDataUrl: draftImageDataUrl,
+              draftId,
+            }
+          : null;
+    }
+  }, [
+    currentUserId,
+    draft,
+    draftHydrated,
+    draftId,
+    draftImageDataUrl,
+    editingRecipeId,
+    isAuthenticated,
+    isPublishing,
+  ]);
+
+  useEffect(() => {
+    const checkpoint = () => {
+      if (!latestDraftRef.current) return;
+      try {
+        checkpointRecipeDraft(latestDraftRef.current);
+      } catch (error) {
+        console.error('Could not checkpoint the unfinished recipe:', error);
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') checkpoint();
+    };
+    window.addEventListener('pagehide', checkpoint);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      checkpoint();
+      window.removeEventListener('pagehide', checkpoint);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isReadingPhoto) return;
+    const guard = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, [isReadingPhoto]);
+
+  useEffect(() => {
+    if (
+      !draftHydrated ||
+      !isAuthenticated ||
+      !currentUserId ||
+      draftOwnerRef.current !== currentUserId ||
+      isPublishing
+    ) {
       return;
     }
 
     if (isRecipeDraftEmpty(draft) && !draftId && !draftImageDataUrl) {
+      setDraftSaveStatus('idle');
       return;
     }
     if (!draftId) {
@@ -1781,6 +2269,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     if (draftAutosaveTimeoutRef.current) {
       clearTimeout(draftAutosaveTimeoutRef.current);
     }
+    setDraftSaveStatus('saving');
 
     draftAutosaveTimeoutRef.current = setTimeout(() => {
       draftSaveInFlightRef.current = draftSaveInFlightRef.current
@@ -1801,9 +2290,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
           if (savedDraft) {
             setDraftId(savedDraft.id);
             setDraftImageDataUrl(savedDraft.imageDataUrl);
+            setDraftSaveStatus('saved');
           } else if (draftId) {
             setDraftId(null);
             setDraftImageDataUrl(null);
+            setDraftSaveStatus('idle');
           }
         })
         .catch((error) => {
@@ -1813,6 +2304,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             draftIdentityRef.current.draftId !== draftId
           )
             return;
+          setDraftSaveStatus('error');
           setPublishMessage(
             getUserFacingErrorMessage(
               error,
@@ -1952,9 +2444,36 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   };
 
   const savedRecipes = useMemo(
-    () => feedRecipes.filter((recipe) => favoriteRecipeIds.has(recipe.id)),
-    [favoriteRecipeIds, feedRecipes]
+    () =>
+      hasBrowseApi(client)
+        ? (collectionPages[`saved:${currentUserId}`]?.ids || []).flatMap(
+            (id) => {
+              const recipe = feedRecipes.find((row) => row.id === id);
+              return recipe ? [recipe] : [];
+            }
+          )
+        : feedRecipes.filter((recipe) => favoriteRecipeIds.has(recipe.id)),
+    [favoriteRecipeIds, feedRecipes, collectionPages, currentUserId]
   );
+  const publishedProfileRecipes = useMemo(() => {
+    if (!hasBrowseApi(client))
+      return feedRecipes.filter(
+        (row) => row.ownerId === profileCollectionOwner
+      );
+    const page = collectionPages[`owner:${profileCollectionOwner}`];
+    const ids = new Set([
+      ...(page?.ids || []),
+      ...(resolvedProfilePin ? [resolvedProfilePin] : []),
+    ]);
+    return feedRecipes.filter(
+      (row) => row.ownerId === profileCollectionOwner && ids.has(row.id)
+    );
+  }, [
+    feedRecipes,
+    collectionPages,
+    profileCollectionOwner,
+    resolvedProfilePin,
+  ]);
 
   const profileViewUser = useMemo(() => {
     return {
@@ -2025,13 +2544,20 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
       throw new Error('Your profile is still loading. Please try again.');
     if (
       identity.signatureRecipeId &&
-      !feedRecipes.some(
-        (recipe) =>
-          recipe.id === identity.signatureRecipeId &&
-          recipe.ownerId === currentUserId
-      )
+      identity.signatureRecipeId !==
+        normalizeKitchenIdentity(profile.kitchenIdentity).signatureRecipeId
     ) {
-      throw new Error('Choose one of your published recipes.');
+      const result = await client.models.Recipe.get(
+        { id: identity.signatureRecipeId },
+        { authMode: 'userPool' }
+      );
+      if (
+        result.errors?.length ||
+        !result.data ||
+        result.data.isHidden ||
+        result.data.ownerId !== currentUserId
+      )
+        throw new Error('Choose one of your published recipes.');
     }
     const savedProfile = await saveKitchenIdentityToBackend(
       profile,
@@ -2069,6 +2595,8 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
       .filter(Boolean);
 
     const filtered = feedRecipes.filter((recipe) => {
+      if (hasBrowseApi(client) && !collectionIds.includes(recipe.id))
+        return false;
       const matchesTag = matchesTagFilter(recipe);
       const matchesAuthor = activeAuthor
         ? sanitizeUsername(recipe.authorHandle || recipe.author) ===
@@ -2103,7 +2631,14 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     });
 
     return sorted;
-  }, [activeTags, activeAuthor, discoverQuery, feedRecipes, sortOrder]);
+  }, [
+    activeTags,
+    activeAuthor,
+    discoverQuery,
+    feedRecipes,
+    sortOrder,
+    collectionIds,
+  ]);
 
   const availableFilterTags = useMemo(() => {
     const tagMap = new Map<string, { label: string; count: number }>();
@@ -2168,19 +2703,48 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
       setPublishMessageTone('error');
       return;
     }
+    if (file.size > 10 * 1024 * 1024) {
+      setPublishMessage('Choose a photo smaller than 10 MB.');
+      setPublishMessageTone('error');
+      if (recipePhotoInputRef.current) recipePhotoInputRef.current.value = '';
+      return;
+    }
 
-    setSelectedImageFile(file);
-    setImagePreviewUrl(URL.createObjectURL(file));
-    setDraft((previous) => ({ ...previous, imageUrl: '' }));
+    const revision = ++imageReadRequestRef.current;
+    setIsReadingPhoto(true);
     setPublishMessage('');
     setPublishMessageTone('error');
 
     const reader = new FileReader();
-    reader.onloadend = () => {
-      const dataUrl = reader.result as string;
-      setImagePreviewUrl(dataUrl);
-      setDraftImageDataUrl(dataUrl);
+    const fail = (error: unknown) => {
+      console.error('Could not read recipe photo:', error);
+      if (revision !== imageReadRequestRef.current) return;
+      setIsReadingPhoto(false);
+      setPublishMessage('This photo could not be read. Choose another image.');
+      setPublishMessageTone('error');
+      if (recipePhotoInputRef.current) recipePhotoInputRef.current.value = '';
     };
+    reader.onload = async () => {
+      try {
+        if (typeof reader.result !== 'string')
+          throw new Error('No photo data.');
+        const dataUrl = reader.result;
+        const image = new Image();
+        if (typeof image.decode === 'function') {
+          image.src = dataUrl;
+          await image.decode();
+        }
+        if (revision !== imageReadRequestRef.current) return;
+        setSelectedImageFile(file);
+        setDraft((previous) => ({ ...previous, imageUrl: '' }));
+        setImagePreviewUrl(dataUrl);
+        setDraftImageDataUrl(dataUrl);
+        setIsReadingPhoto(false);
+      } catch (error) {
+        fail(error);
+      }
+    };
+    reader.onerror = () => fail(reader.error);
     reader.readAsDataURL(file);
   };
 
@@ -2231,6 +2795,18 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
 
     if (recipeOwnerId !== currentUserId) return;
     if (loadingEditRecipeId === recipeId) return;
+    if (!isRecipeDraftEmpty(draft) || draftImageDataUrl) {
+      setExpandedRecipeId(null);
+      setCurrentView('Build');
+      navigate('/build');
+      if (editingRecipeId !== recipeId) {
+        setPublishMessage(
+          'You have an unfinished recipe. Publish or discard it before editing another recipe.'
+        );
+        setPublishMessageTone('error');
+      }
+      return;
+    }
 
     setLoadingEditRecipeId(recipeId);
     setPublishMessage('');
@@ -2310,7 +2886,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   };
 
   const publishRecipe = async () => {
-    if (isPublishing) return;
+    if (isPublishing || isReadingPhoto || !draftHydrated) return;
     if (!isAuthenticated || !currentUserId) {
       setPublishMessage('Sign in to publish recipes.');
       setPublishMessageTone('error');
@@ -2325,12 +2901,25 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     if (!draft.name.trim() || !cleanedIngredients.length) {
       setPublishMessage('Add a recipe name and at least one ingredient.');
       setPublishMessageTone('error');
+      document
+        .querySelector<HTMLInputElement>(
+          draft.name.trim() ? '#recipe-ingredient-0' : '#recipe-name'
+        )
+        ?.focus();
       return;
     }
 
     if (isPlaceholder(imagePreviewUrl)) {
       setPublishMessage('Add a photo of the recipe.');
       setPublishMessageTone('error');
+      recipePhotoInputRef.current?.focus();
+      return;
+    }
+
+    if (!draft.instructions.some((instruction) => instruction.trim())) {
+      setPublishMessage('Add at least one step so other cooks can make it.');
+      setPublishMessageTone('error');
+      document.querySelector<HTMLTextAreaElement>('#recipe-step-0')?.focus();
       return;
     }
 
@@ -2339,7 +2928,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
 
     if (selectedImageFile && !hasStorageConfig()) {
       setPublishMessage(
-        'Photo uploads need the latest backend deployment. Run npm run deploy:sandbox, then restart the frontend.'
+        'Photo uploads are temporarily unavailable. Your draft is safe on this device. Please try again later.'
       );
       setPublishMessageTone('error');
       return;
@@ -2350,16 +2939,32 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     setPublishMessageTone('error');
 
     try {
-      const duplicateCheck = await listAllModelPages<any>((nextToken) =>
-        client.models.Recipe.list({
-          filter: {
-            ownerId: { eq: currentUserId },
-            recipeFingerprint: { eq: recipeFingerprint },
-          },
-          authMode: 'userPool',
-          nextToken,
-        })
-      );
+      const findDuplicate = async (
+        field: 'fingerprint' | 'nameKey',
+        value: string
+      ) => {
+        for await (const page of iterateCollectionPages(client, {
+          collection: 'ownedRecipes',
+          [field]: value,
+          limit: 24,
+        })) {
+          const matches = page.filter((row) => row.id !== editingRecipeId);
+          if (matches.length) return { data: matches, errors: undefined };
+        }
+        return { data: [], errors: undefined };
+      };
+      const duplicateCheck = hasBrowseApi(client)
+        ? await findDuplicate('fingerprint', recipeFingerprint)
+        : await listAllModelPages<any>((nextToken) =>
+            client.models.Recipe.list({
+              filter: {
+                ownerId: { eq: currentUserId },
+                recipeFingerprint: { eq: recipeFingerprint },
+              },
+              authMode: 'userPool',
+              nextToken,
+            })
+          );
 
       if (duplicateCheck.errors?.length) {
         throw new Error(
@@ -2379,16 +2984,18 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         return;
       }
 
-      const nameDuplicateCheck = await listAllModelPages<any>((nextToken) =>
-        client.models.Recipe.list({
-          filter: {
-            ownerId: { eq: currentUserId },
-            recipeNameKey: { eq: recipeNameKey },
-          },
-          authMode: 'userPool',
-          nextToken,
-        })
-      );
+      const nameDuplicateCheck = hasBrowseApi(client)
+        ? await findDuplicate('nameKey', recipeNameKey)
+        : await listAllModelPages<any>((nextToken) =>
+            client.models.Recipe.list({
+              filter: {
+                ownerId: { eq: currentUserId },
+                recipeNameKey: { eq: recipeNameKey },
+              },
+              authMode: 'userPool',
+              nextToken,
+            })
+          );
 
       if (nameDuplicateCheck.errors?.length) {
         throw new Error(
@@ -2540,7 +3147,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         description: draft.description.trim() || 'No description yet.',
         notes: draft.notes?.trim() || '',
         image: await getRecipeImageSource(imageUrl),
-        time: draft.prepTime.trim() || 'Prep time open',
+        time: draft.prepTime.trim() || '',
         rating: existingRecipe?.rating || 'New',
         saves: existingRecipe?.saves || 'New',
         tags: draft.tags,
@@ -2588,6 +3195,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
       setPublishMessageTone('success');
       setSelectedImageFile(null);
       setEditingRecipeId(null);
+      latestDraftRef.current = null;
       await draftSaveInFlightRef.current;
       setDraft(EMPTY_RECIPE_DRAFT);
       setDraftImageDataUrl(null);
@@ -2608,14 +3216,14 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
       let message = getUserFacingErrorMessage(
         error,
         isEditingRecipe
-          ? 'Update failed. Check your sandbox deployment and auth.'
-          : 'Publish failed. Check your sandbox deployment and auth.'
+          ? 'Your changes could not be saved. Your draft is still here; please try again.'
+          : 'Your recipe could not be published. Your draft is still here; please try again.'
       );
 
       if (error instanceof Error) {
         if (error.message.includes('Missing bucket name')) {
           message =
-            'Photo uploads need the latest backend deployment. Run npm run deploy:sandbox, then restart the frontend.';
+            'Photo uploads are temporarily unavailable. Your draft is still here; please try again later.';
         } else if (
           error.message.includes('storage is full') ||
           error.message.includes('quota has been exceeded')
@@ -2632,6 +3240,37 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     }
   };
 
+  const discardDraft = async () => {
+    if (discardingDraft) return;
+    setDiscardingDraft(true);
+    if (draftAutosaveTimeoutRef.current)
+      clearTimeout(draftAutosaveTimeoutRef.current);
+    try {
+      await draftSaveInFlightRef.current;
+      if (draftId && currentUserId)
+        await deleteRecipeDraft(currentUserId, draftId);
+      latestDraftRef.current = null;
+      setDraft(EMPTY_RECIPE_DRAFT);
+      setDraftId(null);
+      setDraftImageDataUrl(null);
+      setEditingRecipeId(null);
+      setSelectedImageFile(null);
+      setImagePreviewUrl(neutralImagePlaceholder);
+      if (recipePhotoInputRef.current) recipePhotoInputRef.current.value = '';
+      setPublishMessage('');
+      setShowDiscardDraft(false);
+      setCurrentView('Discover');
+      navigate('/discover');
+    } catch (error) {
+      console.error('Could not discard unfinished recipe:', error);
+      setPublishMessage('Your draft could not be discarded. Please try again.');
+      setPublishMessageTone('error');
+      setShowDiscardDraft(false);
+    } finally {
+      setDiscardingDraft(false);
+    }
+  };
+
   const toggleFavoriteRecipe = async (recipeId: string) => {
     const writeKey = `${currentUserId}:${recipeId}`;
     if (favoriteWritesRef.current.has(writeKey)) return;
@@ -2640,7 +3279,12 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
       onRequestAuth?.();
       return;
     }
-    if (!favoritesReadyRef.current) return;
+    if (
+      !favoritesReadyRef.current ||
+      (hasBrowseApi(client) && !statsLoadedRef.current.has(recipeId))
+    )
+      return;
+    setFavoriteError('');
 
     const isFavorited = favoriteRecipeIds.has(recipeId);
     const favoriteId = `${currentUserId}::${recipeId}`;
@@ -2681,7 +3325,23 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
           currentUserIdRef.current !== currentUserId
         )
           return;
-        favoriteRecordIdsRef.current.delete(recipeId);
+        favoriteRecordIdsRef.current.set(recipeId, []);
+        if (hasBrowseApi(client)) {
+          setCollectionPages((old) => {
+            const key = `saved:${currentUserId}`;
+            return old[key]
+              ? {
+                  ...old,
+                  [key]: {
+                    ...old[key],
+                    ids: old[key].ids.filter((id) => id !== recipeId),
+                  },
+                }
+              : old;
+          });
+          if (collectionKeyRef.current === `saved:${currentUserId}`)
+            setCollectionIds((old) => old.filter((id) => id !== recipeId));
+        }
 
         setRecipeSaves((previous) => {
           const next = { ...previous };
@@ -2714,6 +3374,28 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         favoriteRecordIdsRef.current.set(recipeId, [
           result.data?.id || favoriteId,
         ]);
+        if (hasBrowseApi(client)) {
+          const key = `saved:${currentUserId}`;
+          setCollectionPages((old) =>
+            old[key]
+              ? {
+                  ...old,
+                  [key]: {
+                    ...old[key],
+                    ids: [
+                      recipeId,
+                      ...old[key].ids.filter((id) => id !== recipeId),
+                    ],
+                  },
+                }
+              : old
+          );
+          if (collectionKeyRef.current === key)
+            setCollectionIds((old) => [
+              recipeId,
+              ...old.filter((id) => id !== recipeId),
+            ]);
+        }
 
         setRecipeSaves((previous) => {
           const next = { ...previous };
@@ -2737,13 +3419,20 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         }
         return next;
       });
+      setFavoriteError(
+        'Your saved selection could not be updated. Please try again.'
+      );
     } finally {
       favoriteWritesRef.current.delete(writeKey);
-      setPendingFavoriteRecipeIds((previous) => {
-        const next = new Set(previous);
-        next.delete(recipeId);
-        return next;
-      });
+      if (
+        revision === favoriteRevisionRef.current &&
+        currentUserIdRef.current === currentUserId
+      )
+        setPendingFavoriteRecipeIds((previous) => {
+          const next = new Set(previous);
+          next.delete(recipeId);
+          return next;
+        });
     }
   };
 
@@ -2813,12 +3502,53 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     }
   };
 
-  const fetchComments = async (recipeId: string) => {
+  const fetchComments = async (recipeId: string, nextToken?: string) => {
     if (!isAuthenticated || !client) return;
-    const requestId = ++commentsRequestRef.current;
+    const key = `comments:${recipeId}`;
+    if (commentPagesInFlight.current.get(key) === commentsRequestRef.current)
+      return;
+    const requestId = nextToken
+      ? commentsRequestRef.current
+      : ++commentsRequestRef.current;
+    commentPagesInFlight.current.set(key, requestId);
     setCommentError('');
     setLoadingComments(true);
     try {
+      if (hasBrowseApi(client)) {
+        const result = await browseCollection(client, {
+          collection: 'comments',
+          recipeId,
+          limit: COMMENTS_PER_PAGE,
+          order: 'desc',
+          ...(nextToken ? { nextToken } : {}),
+        });
+        if (requestId !== commentsRequestRef.current) return;
+        const seen = nextToken
+          ? commentPageTokens.current.get(key) || new Set<string>()
+          : new Set<string>();
+        if (result.nextToken && seen.has(result.nextToken))
+          throw new Error('The comment cursor repeated.');
+        if (result.nextToken) seen.add(result.nextToken);
+        commentPageTokens.current.set(key, seen);
+        setComments((old) => ({
+          ...old,
+          [recipeId]: mergeCollectionRows(
+            nextToken ? old[recipeId] || [] : [],
+            result.items as CommentItemData[]
+          ),
+        }));
+        setCommentsNextToken((old) => ({
+          ...old,
+          [recipeId]: result.nextToken,
+        }));
+        if (!nextToken) {
+          setReplyPages({});
+          for (const tokenKey of commentPageTokens.current.keys())
+            if (tokenKey.startsWith('replies:'))
+              commentPageTokens.current.delete(tokenKey);
+        }
+        return;
+      }
       const result = await listAllModelPages<any>((nextToken) =>
         client.models.Comment.list({
           filter: { recipeId: { eq: recipeId } },
@@ -2856,7 +3586,72 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
           )
         );
     } finally {
+      if (commentPagesInFlight.current.get(key) === requestId)
+        commentPagesInFlight.current.delete(key);
       if (requestId === commentsRequestRef.current) setLoadingComments(false);
+    }
+  };
+
+  const fetchReplies = async (recipeId: string, parentId: string) => {
+    const key = `replies:${parentId}`;
+    const generation = commentsRequestRef.current;
+    if (commentPagesInFlight.current.get(key) === generation) return;
+    commentPagesInFlight.current.set(key, generation);
+    const token = replyPages[parentId]?.nextToken;
+    setReplyPages((old) => ({
+      ...old,
+      [parentId]: {
+        loaded: old[parentId]?.loaded || false,
+        loading: true,
+        nextToken: token || null,
+      },
+    }));
+    setCommentError('');
+    try {
+      const result = await browseCollection(client, {
+        collection: 'replies',
+        recipeId,
+        parentId,
+        limit: 10,
+        order: 'asc',
+        ...(token ? { nextToken: token } : {}),
+      });
+      if (generation !== commentsRequestRef.current) return;
+      const seen = commentPageTokens.current.get(key) || new Set<string>();
+      if (result.nextToken && seen.has(result.nextToken))
+        throw new Error('The reply cursor repeated.');
+      if (result.nextToken) seen.add(result.nextToken);
+      commentPageTokens.current.set(key, seen);
+      setComments((old) => ({
+        ...old,
+        [recipeId]: mergeCollectionRows(
+          old[recipeId] || [],
+          result.items as CommentItemData[]
+        ),
+      }));
+      setReplyPages((old) => ({
+        ...old,
+        [parentId]: {
+          loaded: true,
+          loading: false,
+          nextToken: result.nextToken,
+        },
+      }));
+    } catch (error) {
+      console.error('Could not load replies:', error);
+      if (generation !== commentsRequestRef.current) return;
+      setCommentError('Replies could not be loaded. Please try again.');
+      setReplyPages((old) => ({
+        ...old,
+        [parentId]: {
+          loaded: old[parentId]?.loaded || false,
+          loading: false,
+          nextToken: token || null,
+        },
+      }));
+    } finally {
+      if (commentPagesInFlight.current.get(key) === generation)
+        commentPagesInFlight.current.delete(key);
     }
   };
 
@@ -3220,6 +4015,35 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     await copyRecipeLink(getRecipeShareUrl(recipe));
   };
 
+  const saveNotice =
+    statsError || favoriteError ? (
+      <div
+        role="alert"
+        className="ak-panel mb-4 flex flex-wrap items-center justify-between gap-3 p-4 text-sm"
+      >
+        <p>{statsError || favoriteError}</p>
+        {statsError ? (
+          <Button
+            variant="secondary"
+            disabled={pendingFavoriteRecipeIds.size > 0}
+            onClick={() => setStatsReload((old) => old + 1)}
+          >
+            Retry save counts
+          </Button>
+        ) : (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Dismiss save error"
+            onClick={() => setFavoriteError('')}
+          >
+            <X size={18} aria-hidden="true" />
+          </Button>
+        )}
+      </div>
+    ) : null;
+  const feedQueryPending =
+    hasBrowseApi(client) && discoverQuery !== debouncedDiscoverQuery;
   const expandedRecipeArticle = expandedRecipe ? (
     <article className="ak-panel ak-recipe-detail overflow-hidden">
       <div className="ak-detail-photo relative">
@@ -3248,7 +4072,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
               />
             </svg>
             <span className="relative ak-eyebrow text-white/80">
-              From the recipe grimoire
+              No recipe photo
             </span>
           </div>
         ) : (
@@ -3275,14 +4099,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         )}
       </div>
       <div className="ak-detail-body grid gap-6">
-        <p className="ak-eyebrow text-[var(--theme-accent)]">
-          A page from the community cookbook
-        </p>
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h3 className="ak-detail-title break-words">
+          <div className="min-w-0 max-w-full">
+            <h2 className="ak-detail-title break-words">
               {expandedRecipe.name}
-            </h3>
+            </h2>
             <button
               type="button"
               onClick={() => {
@@ -3303,7 +4124,10 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             <button
               type="button"
               onClick={() => toggleFavoriteRecipe(expandedRecipe.id)}
-              disabled={pendingFavoriteRecipeIds.has(expandedRecipe.id)}
+              disabled={
+                pendingFavoriteRecipeIds.has(expandedRecipe.id) ||
+                (isAuthenticated && recipeSaves[expandedRecipe.id] == null)
+              }
               aria-pressed={favoriteRecipeIds.has(expandedRecipe.id)}
               aria-label={
                 favoriteRecipeIds.has(expandedRecipe.id)
@@ -3341,6 +4165,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
           </div>
         </div>
 
+        {saveNotice}
         <p className="ak-detail-description">{expandedRecipe.description}</p>
 
         <div className="ak-detail-facts">
@@ -3355,29 +4180,22 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
           </span>
           <span>
             <Heart size={17} aria-hidden="true" />
-            {recipeSaves[expandedRecipe.id] ?? 0}{' '}
-            {(recipeSaves[expandedRecipe.id] ?? 0) === 1 ? 'save' : 'saves'}
+            {recipeSaves[expandedRecipe.id] == null
+              ? 'Save total unavailable'
+              : `${recipeSaves[expandedRecipe.id]} ${recipeSaves[expandedRecipe.id] === 1 ? 'save' : 'saves'}`}
           </span>
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {expandedRecipe.tags.map((tag) => {
-            const category = tagCategoryMap.get(tag.toLowerCase());
-            return (
-              <span
-                key={tag}
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold text-white shadow-sm"
-                style={{ backgroundColor: getTagColor(tag) }}
-              >
-                {tag}
-                {category && (
-                  <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] font-medium uppercase leading-none tracking-wide">
-                    {category}
-                  </span>
-                )}
-              </span>
-            );
-          })}
+          {expandedRecipe.tags.map((tag) => (
+            <span
+              key={tag}
+              className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold text-white shadow-sm"
+              style={{ backgroundColor: getTagColor(tag) }}
+            >
+              {tag}
+            </span>
+          ))}
         </div>
 
         <RecipeCookingGuide
@@ -3423,11 +4241,8 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         </div>
 
         <section className="ak-recipe-conversation border-t border-[var(--theme-border)] pt-6">
-          <p className="ak-eyebrow mb-2 text-[var(--theme-accent)]">
-            Kitchen conversation
-          </p>
           <h4 className="text-xl font-semibold text-[var(--theme-text)] mb-4">
-            Comments ({(comments[expandedRecipe.id] || []).length})
+            Comments
           </h4>
 
           {isAuthenticated ? (
@@ -3438,24 +4253,38 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                   className="mt-3 text-sm text-[var(--theme-error)]"
                 >
                   {commentError}
+                  <button
+                    type="button"
+                    onClick={() => void fetchComments(expandedRecipe.id)}
+                    className="ak-button-secondary ml-3 rounded-lg px-3 py-2"
+                  >
+                    Retry comments
+                  </button>
                 </p>
               )}
-              {loadingComments ? (
+              {loadingComments &&
+              !(comments[expandedRecipe.id] || []).length ? (
                 <p className="text-sm text-[var(--theme-text-muted)] mb-4">
                   Loading comments...
                 </p>
-              ) : (comments[expandedRecipe.id] || []).length === 0 ? (
+              ) : (comments[expandedRecipe.id] || []).length === 0 &&
+                !commentsNextToken[expandedRecipe.id] &&
+                !commentError ? (
                 <p className="text-sm text-[var(--theme-text-muted)] mb-4">
-                  No comments yet. Be the first!
+                  No comments yet.
                 </p>
               ) : (
                 (() => {
                   const allComments = comments[expandedRecipe.id] || [];
                   const rootComments = allComments.filter((c) => !c.parentId);
-                  const count =
-                    visibleCommentCount[expandedRecipe.id] || COMMENTS_PER_PAGE;
+                  const count = hasBrowseApi(client)
+                    ? rootComments.length
+                    : visibleCommentCount[expandedRecipe.id] ||
+                      COMMENTS_PER_PAGE;
                   const visibleRoots = rootComments.slice(0, count);
-                  const hasMore = count < rootComments.length;
+                  const hasMore =
+                    count < rootComments.length ||
+                    Boolean(commentsNextToken[expandedRecipe.id]);
 
                   return (
                     <>
@@ -3469,6 +4298,20 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                             )}
                             isReply={false}
                             currentUserId={currentUserId}
+                            onLoadReplies={
+                              hasBrowseApi(client)
+                                ? () =>
+                                    void fetchReplies(
+                                      expandedRecipe.id,
+                                      comment.id
+                                    )
+                                : undefined
+                            }
+                            repliesLoaded={replyPages[comment.id]?.loaded}
+                            repliesLoading={replyPages[comment.id]?.loading}
+                            repliesHaveMore={Boolean(
+                              replyPages[comment.id]?.nextToken
+                            )}
                             onOpenProfile={openProfilePage}
                             onReply={(id, author) => {
                               setReplyingTo(id);
@@ -3496,6 +4339,14 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                       {hasMore && (
                         <button
                           onClick={() => {
+                            if (hasBrowseApi(client)) {
+                              void fetchComments(
+                                expandedRecipe.id,
+                                commentsNextToken[expandedRecipe.id] ||
+                                  undefined
+                              );
+                              return;
+                            }
                             setVisibleCommentCount((prev) => ({
                               ...prev,
                               [expandedRecipe.id]:
@@ -3503,9 +4354,14 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                                 COMMENTS_PER_PAGE,
                             }));
                           }}
+                          disabled={loadingComments}
                           className="ak-button-secondary mb-4 w-full rounded-xl py-2.5 text-sm"
                         >
-                          Show more ({rootComments.length - count} remaining)
+                          {hasBrowseApi(client)
+                            ? loadingComments
+                              ? 'Loading…'
+                              : 'Load more comments'
+                            : `Show more (${rootComments.length - count} remaining)`}
                         </button>
                       )}
                     </>
@@ -3674,39 +4530,65 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
       className="ak-app-shell ak-page-glow flex h-screen h-dvh flex-col overflow-x-hidden overflow-y-hidden"
     >
       {profileSetupOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <AccessibleDialog
+          label="Choose your public name"
+          onClose={() => {
+            if (!usernameSavePending) setProfileSetupOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[var(--theme-overlay)] p-4"
+        >
           <div className="w-full max-w-md rounded-2xl border border-[var(--theme-border)] bg-[var(--theme-surface)] p-6 shadow-cozy-lg">
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--theme-accent)]">
-              Welcome aboard
+              Profile setup
             </p>
             <h3 className="mt-2 font-heading text-xl font-semibold text-[var(--theme-text)]">
-              Pick your public identity
+              Choose your public name
             </h3>
             <p className="mt-2 text-sm leading-6 text-[var(--theme-text-muted)]">
-              Choose a username so other cooks can find your recipes and
-              profile.
+              Choose a name so other cooks can find your recipes and profile.
             </p>
 
             <div className="mt-5 grid gap-4">
               <label className="grid gap-1.5">
                 <span className="text-sm font-medium text-[var(--theme-text)]">
-                  Username
+                  Name
                 </span>
                 <input
                   value={usernameDraft}
+                  autoComplete="username"
+                  maxLength={20}
+                  spellCheck={false}
+                  aria-invalid={Boolean(usernameError)}
+                  aria-describedby={
+                    usernameError ? 'setup-name-error' : 'setup-name-help'
+                  }
                   onChange={(event) => setUsernameDraft(event.target.value)}
                   placeholder="your-handle"
                   className="ak-input rounded px-3 py-2 text-sm outline-none transition"
                 />
                 {usernameError && (
-                  <p className="text-xs text-red-600">{usernameError}</p>
+                  <p
+                    id="setup-name-error"
+                    role="alert"
+                    className="text-sm text-[var(--theme-error)]"
+                  >
+                    {usernameError}
+                  </p>
                 )}
+                <span
+                  id="setup-name-help"
+                  className="text-xs text-[var(--theme-text-muted)]"
+                >
+                  3–20 letters, numbers, or underscores. This appears on your
+                  public profile.
+                </span>
               </label>
             </div>
 
             <div className="mt-6 flex justify-end gap-3">
               <button
                 type="button"
+                disabled={usernameSavePending}
                 onClick={() => setProfileSetupOpen(false)}
                 className="ak-button-secondary rounded-xl px-4 py-2.5 text-sm"
               >
@@ -3722,7 +4604,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </AccessibleDialog>
       )}
       <div className="pointer-events-none fixed inset-0 bg-gradient-to-b from-[var(--theme-accent)]/[0.02] to-transparent" />
       <a
@@ -3743,22 +4625,90 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         isAuthenticated={isAuthenticated}
         onRequestAuth={onRequestAuth}
       />
+      {!expandedRecipe && saveNotice && (
+        <div className="ak-page-rail relative shrink-0">{saveNotice}</div>
+      )}
 
-      <div
-        className={`ak-page-rail ak-workspace relative flex-1 min-h-0 gap-6 ${
-          currentView === 'Build'
-            ? 'ak-workspace-build block lg:grid lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.9fr)] lg:grid-rows-[auto_minmax(0,1fr)]'
-            : 'grid'
-        }`}
+      {isAuthenticated && currentView === 'Build' && (
+        <section
+          aria-label="Recipe actions"
+          className="ak-editor-toolbar shrink-0"
+        >
+          <div className="ak-page-rail">
+            <div className="ak-editor-actions">
+              <p role="status" className="ak-draft-save-status">
+                {draftSaveStatus === 'saving'
+                  ? 'Saving on this device…'
+                  : draftSaveStatus === 'saved'
+                    ? 'Saved on this device'
+                    : draftSaveStatus === 'error'
+                      ? 'Not saved — keep this tab open'
+                      : 'Drafts stay on this device'}
+              </p>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  variant="ghost"
+                  disabled={isPublishing || !draftHydrated}
+                  onClick={() => setShowDiscardDraft(true)}
+                >
+                  Discard
+                </Button>
+                <Button
+                  onClick={publishRecipe}
+                  isLoading={isPublishing}
+                  disabled={isPublishing || !draftHydrated || isReadingPhoto}
+                >
+                  {isPublishing
+                    ? 'Saving…'
+                    : isEditingRecipe
+                      ? 'Save changes'
+                      : isReadingPhoto
+                        ? 'Reading photo…'
+                        : 'Publish'}
+                </Button>
+              </div>
+            </div>
+            {publishMessage && (
+              <p
+                role={publishMessageTone === 'error' ? 'alert' : 'status'}
+                className={`ak-editor-notice ${publishMessageTone === 'error' ? 'is-error' : ''}`}
+              >
+                {publishMessage}
+              </p>
+            )}
+          </div>
+        </section>
+      )}
+
+      <WorkspaceScroll
+        isBuild={currentView === 'Build'}
+        withEditorNavigation={isAuthenticated}
+        pageKey={`${currentView}:${location.pathname}`}
       >
         <section
           id="discover"
           tabIndex={-1}
-          className={`ak-discover-scroll mx-auto min-h-0 w-full overflow-y-auto ${
+          className={`mx-auto w-full ${
             currentView === 'Discover' ? 'flex flex-col' : 'hidden'
           }`}
         >
           <div className="ak-discover-content">
+            {publishMessage && currentView === 'Discover' && (
+              <div
+                role={publishMessageTone === 'error' ? 'alert' : 'status'}
+                className={`ak-workspace-notice ${publishMessageTone === 'error' ? 'is-error' : ''}`}
+              >
+                <p>{publishMessage}</p>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Dismiss notification"
+                  onClick={() => setPublishMessage('')}
+                >
+                  <X size={18} aria-hidden="true" />
+                </Button>
+              </div>
+            )}
             <PageBanner
               className="ak-discover-intro"
               callingId={discoverCalling.id}
@@ -3766,7 +4716,6 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
               <div className="ak-emporium-heading relative">
                 <div>
                   <h1 className="ak-banner-title text-white">Emporium</h1>
-                  <p>Good food is better shared.</p>
                 </div>
                 <Button
                   variant="banner"
@@ -3792,19 +4741,25 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                   />
                   <div className="relative min-w-0 flex-1">
                     <input
+                      ref={discoverInputRef}
                       value={discoverQuery}
                       onChange={(event) => setDiscoverQuery(event.target.value)}
                       aria-label="Search recipes"
                       placeholder="Search recipes…"
-                      className="h-12 w-full bg-transparent px-3 pr-10 text-sm text-[var(--theme-text)] outline-none placeholder:text-[var(--theme-text-muted)]"
+                      className="h-12 w-full bg-transparent px-3 pr-12 text-sm text-[var(--theme-text)] outline-none placeholder:text-[var(--theme-text-muted)]"
                     />
                     {discoverQuery && (
                       <button
                         type="button"
-                        onClick={() => setDiscoverQuery('')}
+                        onClick={() => {
+                          setDiscoverQuery('');
+                          discoverInputRef.current?.focus({
+                            preventScroll: true,
+                          });
+                        }}
                         aria-label="Clear search"
                         title="Clear search"
-                        className="ak-button-ghost absolute right-1 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full"
+                        className="ak-button-ghost absolute right-0 top-1/2 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full"
                       >
                         <X className="h-4 w-4" aria-hidden="true" />
                       </button>
@@ -3887,7 +4842,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
 
             <div className="ak-discover-layout">
               <div className="min-w-0">
-                {isLoadingFeed && (
+                {(isLoadingFeed || feedQueryPending) && (
                   <p role="status" className="sr-only">
                     Loading shared recipes...
                   </p>
@@ -3897,22 +4852,22 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                 <section
                   className="ak-recipe-results"
                   aria-label="Recipe results"
-                  aria-busy={isLoadingFeed}
+                  aria-busy={isLoadingFeed || feedQueryPending}
                 >
                   {feedError && (
                     <div
                       role="alert"
                       className="rounded-2xl border border-[var(--theme-border)] bg-[var(--theme-surface)] p-8 text-center"
                     >
-                      <h2 className="text-xl">
-                        The kitchen is taking a moment
-                      </h2>
+                      <h2 className="text-xl">Recipes unavailable</h2>
                       <p className="mt-2 text-sm text-[var(--theme-text-muted)]">
                         {feedError}
                       </p>
                       <Button
                         type="button"
-                        onClick={() => void loadRecipes()}
+                        onClick={() =>
+                          void loadRecipes(failedFeedTokenRef.current)
+                        }
                         className="mt-5"
                       >
                         Try again
@@ -3940,9 +4895,6 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                     <>
                       <div className="ak-collection-heading">
                         <div>
-                          <p className="ak-eyebrow">
-                            From our kitchens to yours
-                          </p>
                           <h2>
                             {activeAuthor
                               ? 'An author’s collection'
@@ -3951,12 +4903,13 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                                 : activeTags.size === 1
                                   ? `${activeTagLabels[0]} recipes`
                                   : discoverQuery
-                                    ? 'Your discoveries'
-                                    : 'Fresh from the community'}
+                                    ? 'Search results'
+                                    : 'Community recipes'}
                           </h2>
                         </div>
                         <span className="ak-result-count">
-                          {visibleFeedRecipes.length}{' '}
+                          {visibleFeedRecipes.length}
+                          {feedNextToken ? '+' : ''}{' '}
                           {visibleFeedRecipes.length === 1
                             ? 'recipe'
                             : 'recipes'}
@@ -3971,7 +4924,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                           {visibleFeedRecipes.length === 1
                             ? 'recipe'
                             : 'recipes'}{' '}
-                          found
+                          {feedNextToken ? 'loaded' : 'found'}
                           {discoverQuery.trim() &&
                             ` for “${discoverQuery.trim()}”`}
                           {activeTags.size > 0 &&
@@ -3987,7 +4940,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                             isPendingFavorite={pendingFavoriteRecipeIds.has(
                               recipe.id
                             )}
-                            saveCount={recipeSaves[recipe.id] ?? 0}
+                            saveCount={recipeSaves[recipe.id]}
                             onOpenRecipe={expandRecipe}
                             onToggleFavorite={toggleFavoriteRecipe}
                             onEditRecipe={startEditRecipe}
@@ -4002,7 +4955,10 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                         ))}
                       </div>
                     </>
-                  ) : isLoadingFeed || feedError ? null : (
+                  ) : isLoadingFeed ||
+                    feedError ||
+                    feedNextToken ||
+                    feedQueryPending ? null : (
                     <div className="ak-empty-state">
                       <p className="font-heading text-xl font-semibold text-[var(--theme-text)]">
                         {discoverQuery || activeTags.size > 0 || activeAuthor
@@ -4037,6 +4993,15 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                       )}
                     </div>
                   )}
+                  <CollectionContinuation
+                    loading={isLoadingFeed}
+                    hasMore={Boolean(feedNextToken)}
+                    onMore={() => {
+                      if (feedNextToken) void loadRecipes(feedNextToken);
+                    }}
+                    label="Load more recipes"
+                    empty={!visibleFeedRecipes.length}
+                  />
                 </section>
               </div>
               <CommunityHearth
@@ -4072,15 +5037,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                 onRequestAuth={onRequestAuth}
               />
             </div>
-            <div className="ak-feed-endnote">
-              <span /> <Sparkles size={16} aria-hidden="true" />{' '}
-              <p>Every recipe has a story. What’s yours?</p> <span />
-            </div>
           </div>
         </section>
 
         {currentView === 'Build' && (
-          <div className="ak-build-banner shrink-0 lg:col-span-2">
+          <div className="ak-build-banner shrink-0 lg:col-span-full">
             <SanctuaryHeading
               title={isEditingRecipe ? 'Edit recipe' : 'New recipe'}
               callingId={discoverCalling.id}
@@ -4107,51 +5068,41 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         <section
           id="build"
           tabIndex={-1}
-          className={`ak-panel relative min-h-0 overflow-hidden ${
+          className={`relative min-h-0 ${
             currentView === 'Build'
-              ? 'flex flex-col lg:col-start-1 lg:row-start-2'
+              ? `flex flex-col lg:row-start-2 ${isAuthenticated ? 'ak-editor-form-with-navigation lg:col-start-1 lg:col-span-2' : 'ak-panel overflow-hidden lg:col-start-1'}`
               : 'hidden'
           }`}
         >
           <div className="shrink-0">
-            {!isEditingRecipe && (
-              <div className="border-b border-[var(--theme-border)] px-5 py-3">
-                <button
-                  type="button"
-                  onClick={loadExampleRecipe}
-                  disabled={!draftHydrated}
-                  className="text-xs font-semibold text-[var(--theme-accent)] underline decoration-dotted underline-offset-4"
-                >
-                  Need inspiration? Load an example
-                </button>
-              </div>
-            )}
-            {isAuthenticated && (
+            {!isEditingRecipe &&
+              isRecipeDraftEmpty(draft) &&
+              !draftImageDataUrl && (
+                <div className="ak-editor-example">
+                  <button
+                    type="button"
+                    onClick={loadExampleRecipe}
+                    disabled={!draftHydrated}
+                    className="text-xs font-semibold text-[var(--theme-accent)] underline decoration-dotted underline-offset-4"
+                  >
+                    Load an example
+                  </button>
+                </div>
+              )}
+          </div>
+
+          <fieldset
+            disabled={!isAuthenticated || !draftHydrated || isPublishing}
+            className={`ak-editor-fields min-w-0 content-start gap-7 bg-[var(--theme-bg)]/50 p-4 sm:p-6 ${!isAuthenticated ? 'hidden' : 'grid'}`}
+          >
+            {isAuthenticated && currentView === 'Build' && (
               <RecipeReadiness
                 draft={draft}
                 hasPhoto={!isPlaceholder(imagePreviewUrl)}
               />
             )}
-          </div>
-
-          <fieldset
-            disabled={!isAuthenticated || !draftHydrated}
-            className={`ak-editor-fields min-h-0 min-w-0 flex-1 content-start gap-7 overflow-x-hidden overflow-y-auto bg-[var(--theme-bg)]/50 p-4 sm:p-6 ${!isAuthenticated ? 'hidden' : 'grid'}`}
-          >
-            {publishMessage && (
-              <div
-                role="status"
-                className={`rounded-lg border px-3 py-2 text-sm ${
-                  publishMessageTone === 'error'
-                    ? 'border-[#e5b3b3] bg-[#fff1f1] text-[#8f1d1d]'
-                    : 'border-[#b7d9c8] bg-[#edf9f2] text-[#1f6b42]'
-                }`}
-              >
-                {publishMessage}
-              </div>
-            )}
-
             <section
+              id="recipe-essentials-section"
               className="ak-editor-section"
               aria-labelledby="recipe-essentials-heading"
             >
@@ -4166,6 +5117,9 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
               <label className="grid gap-2">
                 <span className="text-sm font-semibold">Recipe name</span>
                 <input
+                  id="recipe-name"
+                  required
+                  maxLength={160}
                   value={draft.name}
                   onChange={(event) => updateDraft('name', event.target.value)}
                   placeholder="e.g., Black garlic & wild mushroom broth"
@@ -4174,13 +5128,19 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
               </label>
 
               <label className="grid gap-2">
-                <span className="text-sm font-semibold">Description</span>
+                <span className="text-sm font-semibold">
+                  Description{' '}
+                  <span className="font-normal text-[var(--theme-text-muted)]">
+                    · Optional
+                  </span>
+                </span>
                 <textarea
+                  aria-label="Description"
                   value={draft.description}
                   onChange={(event) =>
                     updateDraft('description', event.target.value)
                   }
-                  placeholder="Its origins, its flavor, and what makes it worth keeping."
+                  placeholder="Briefly describe the recipe."
                   rows={3}
                   className="ak-input resize-y rounded-xl px-4 py-3 outline-none transition"
                 />
@@ -4190,9 +5150,14 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                 <label className="grid gap-2">
                   <span className="text-sm font-semibold">
                     Prep time (minutes)
+                    <span className="font-normal text-[var(--theme-text-muted)]">
+                      {' '}
+                      · Optional
+                    </span>
                   </span>
                   <input
                     type="number"
+                    aria-label="Prep time (minutes)"
                     min="0"
                     max="5999"
                     step="1"
@@ -4222,13 +5187,19 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                 <label className="grid min-w-0 gap-2 text-sm font-semibold">
                   Recipe photo
                   <input
+                    ref={recipePhotoInputRef}
+                    id="recipe-photo-input"
                     type="file"
+                    aria-label="Recipe photo"
                     accept="image/*"
                     onChange={(event) =>
                       updateImageFile(event.target.files?.[0])
                     }
                     className="ak-input w-full min-w-0 rounded-xl p-2 text-xs file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-[var(--theme-surface-alt)] file:px-3 file:py-2 file:font-semibold file:text-[var(--theme-text)]"
                   />
+                  <span className="text-xs font-normal text-[var(--theme-text-muted)]">
+                    Choose a clear photo, up to 10 MB.
+                  </span>
                 </label>
               </div>
             </section>
@@ -4259,9 +5230,6 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                     {tagSuggestions.length > 0 && (
                       <div className="absolute left-0 top-full z-30 mt-1 w-full max-h-60 overflow-y-auto rounded-xl border border-[var(--theme-border)] bg-[var(--theme-surface)] py-1 shadow-cozy-lg">
                         {tagSuggestions.map((tag) => {
-                          const category = tagCategoryMap.get(
-                            tag.toLowerCase()
-                          );
                           return (
                             <button
                               key={tag}
@@ -4274,11 +5242,6 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                               className="ak-menu-item justify-between text-left"
                             >
                               <span>{tag}</span>
-                              {category && (
-                                <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--theme-text-muted)]">
-                                  {category}
-                                </span>
-                              )}
                             </button>
                           );
                         })}
@@ -4319,6 +5282,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             </details>
 
             <section
+              id="recipe-ingredients-section"
               className="ak-editor-section"
               aria-labelledby="recipe-ingredients-heading"
             >
@@ -4338,13 +5302,14 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                 </button>
               </div>
               <div className="grid gap-2">
-                {draft.ingredients.map((ingredient) => (
+                {draft.ingredients.map((ingredient, index) => (
                   <div
                     key={ingredient.id}
                     className="grid min-w-0 gap-2 rounded-xl border border-[var(--theme-border)] p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)] sm:items-start"
                   >
                     <div className="grid min-w-0 grid-cols-[1fr_auto] gap-2">
                       <input
+                        id={`recipe-ingredient-${index}`}
                         aria-label="Ingredient"
                         value={ingredient.name}
                         onChange={(event) =>
@@ -4400,6 +5365,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             </section>
 
             <section
+              id="recipe-method-section"
               className="ak-editor-section"
               aria-labelledby="recipe-method-heading"
             >
@@ -4425,6 +5391,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                       {index + 1}
                     </span>
                     <textarea
+                      id={`recipe-step-${index}`}
                       aria-label={`Step ${index + 1}`}
                       value={instruction}
                       onChange={(event) =>
@@ -4539,14 +5506,14 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
               ? 'saved-recipes-visible'
               : 'saved-recipes-hidden'
           }
-          className={`min-h-0 overflow-y-auto ${
+          className={
             currentView === 'SavedRecipes' ? 'flex flex-col' : 'hidden'
-          }`}
+          }
         >
           <div className="w-full">
             {!isAuthenticated ? (
               <div className="ak-empty-state">
-                <h2 className="text-2xl">Keep your next favorite close</h2>
+                <h2 className="text-2xl">Saved recipes</h2>
                 <p className="mt-3 text-sm text-[var(--theme-text-muted)]">
                   Sign in to save recipes and build your personal collection.
                 </p>
@@ -4566,216 +5533,207 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
           id="profile"
           tabIndex={-1}
           key={currentView === 'Profile' ? 'profile-visible' : 'profile-hidden'}
-          className={`min-h-0 overflow-y-auto ${
-            currentView === 'Profile' ? 'flex flex-col' : 'hidden'
-          }`}
+          className={currentView === 'Profile' ? 'flex flex-col' : 'hidden'}
         >
-          {Boolean(requestedProfileKey) &&
-          !isViewingOwnProfile &&
-          !isViewingExternalProfile &&
-          (isProfileRouteLoading ||
-            profileRouteUsername !== requestedProfileKey) ? (
-            <ProfileSkeleton />
-          ) : isViewingExternalProfile && publicProfileViewUser ? (
-            <UserProfileView
-              user={publicProfileViewUser}
-              isLoadingRecipes={isLoadingFeed && !feedHasSettledRef.current}
-              publishedRecipes={feedRecipes
-                .filter(
-                  (recipe) => recipe.ownerId === publicProfileViewUser.userId
-                )
-                .map((recipe) => ({
+          {currentView === 'Profile' &&
+            profileRouteError &&
+            (isViewingOwnProfile || isViewingExternalProfile) && (
+              <div role="alert" className="ak-panel mb-4 p-4 text-sm">
+                <p>{profileRouteError}</p>
+                <Button
+                  variant="secondary"
+                  className="mt-3"
+                  onClick={() => setProfileLookupRevision((old) => old + 1)}
+                >
+                  Retry profile
+                </Button>
+              </div>
+            )}
+          {currentView === 'Profile' &&
+            (Boolean(requestedProfileKey) &&
+            !isViewingOwnProfile &&
+            !isViewingExternalProfile &&
+            (isProfileRouteLoading ||
+              profileRouteUsername !== requestedProfileKey) ? (
+              <ProfileSkeleton />
+            ) : isViewingExternalProfile && publicProfileViewUser ? (
+              <UserProfileView
+                user={publicProfileViewUser}
+                isLoadingRecipes={isLoadingFeed && !feedHasSettledRef.current}
+                collectionLoading={isLoadingFeed}
+                collectionHasMore={Boolean(feedNextToken)}
+                onLoadMore={() => {
+                  if (feedNextToken) void loadRecipes(feedNextToken);
+                }}
+                recipesError={feedError}
+                onRetryRecipes={() =>
+                  void loadRecipes(failedFeedTokenRef.current)
+                }
+                paginated={hasBrowseApi(client)}
+                publishedRecipes={publishedProfileRecipes.map((recipe) => ({
                   id: recipe.id,
                   title: recipe.name,
                   time: recipe.time,
                   image: recipe.image,
                   likes: 0,
-                  saves: recipeSaves[recipe.id] ?? 0,
+                  saves: recipeSaves[recipe.id],
                 }))}
-              favoriteRecipeIds={favoriteRecipeIds}
-              pendingFavoriteRecipeIds={pendingFavoriteRecipeIds}
-              onToggleFavorite={toggleFavoriteRecipe}
-              onOpenRecipe={(recipeId: string | number) => {
-                const recipe = feedRecipes.find(
-                  (entry) => entry.id === String(recipeId)
-                );
-                if (recipe) void expandRecipe(recipe);
-              }}
-              isOwnProfile={false}
-            />
-          ) : !isViewingOwnProfile &&
-            (requestedProfileUsername !== null || currentView === 'Profile') ? (
-            <div className="w-full p-8 text-center">
-              <ErrorArtwork />
-              <h1 className="font-heading text-2xl font-semibold text-[var(--theme-text)]">
-                Profile not found
-              </h1>
-              <p className="mt-3 text-sm leading-6 text-[var(--theme-text-muted)]">
-                We couldn’t locate that creator profile. Try checking a
-                different profile link.
-              </p>
-              <Link
-                to="/discover"
-                className="ak-button-primary mt-5 inline-flex rounded-xl px-5 py-3 text-sm font-semibold"
-              >
-                Browse the Emporium
-              </Link>
-            </div>
-          ) : (
-            <UserProfileView
-              user={profileViewUser}
-              isAdmin={isAdmin && isViewingOwnProfile}
-              onSignOut={isViewingOwnProfile ? onSignOut : undefined}
-              onAdminContentChanged={() => {
-                setExpandedRecipeIngredients({});
-                setComments({});
-                setAdminRevision((value) => value + 1);
-              }}
-              isLoadingRecipes={isLoadingFeed && !feedHasSettledRef.current}
-              onSaveKitchenIdentity={saveKitchenIdentity}
-              publishedRecipes={feedRecipes
-                .filter((r) => r.ownerId === currentUserId)
-                .map((r) => ({
+                favoriteRecipeIds={favoriteRecipeIds}
+                pendingFavoriteRecipeIds={pendingFavoriteRecipeIds}
+                onToggleFavorite={toggleFavoriteRecipe}
+                onOpenRecipe={(recipeId: string | number) => {
+                  const recipe = feedRecipes.find(
+                    (entry) => entry.id === String(recipeId)
+                  );
+                  if (recipe) void expandRecipe(recipe);
+                }}
+                isOwnProfile={false}
+              />
+            ) : !isViewingOwnProfile &&
+              (requestedProfileUsername !== null ||
+                currentView === 'Profile') ? (
+              <div className="w-full p-8 text-center">
+                <ErrorArtwork />
+                <h1 className="font-heading text-2xl font-semibold text-[var(--theme-text)]">
+                  {profileRouteError
+                    ? 'Profile unavailable'
+                    : 'Profile not found'}
+                </h1>
+                <p className="mt-3 text-sm leading-6 text-[var(--theme-text-muted)]">
+                  {profileRouteError ||
+                    'We couldn’t locate that creator profile. Try checking a different profile link.'}
+                </p>
+                {profileRouteError && (
+                  <Button
+                    variant="secondary"
+                    className="mt-4"
+                    onClick={() => setProfileLookupRevision((old) => old + 1)}
+                  >
+                    Retry profile
+                  </Button>
+                )}
+                <Link
+                  to="/discover"
+                  className="ak-button-primary mt-5 inline-flex rounded-xl px-5 py-3 text-sm font-semibold"
+                >
+                  Browse the Emporium
+                </Link>
+              </div>
+            ) : (
+              <UserProfileView
+                user={profileViewUser}
+                isAdmin={isAdmin && isViewingOwnProfile}
+                onSignOut={
+                  isViewingOwnProfile && onSignOut
+                    ? async () => {
+                        try {
+                          if (latestDraftRef.current)
+                            checkpointRecipeDraft(latestDraftRef.current);
+                        } catch (error) {
+                          console.error(
+                            'Could not checkpoint draft before logout:',
+                            error
+                          );
+                        }
+                        await onSignOut();
+                      }
+                    : undefined
+                }
+                onAdminContentChanged={() => {
+                  setExpandedRecipeIngredients({});
+                  setComments({});
+                  setAdminRevision((value) => value + 1);
+                }}
+                isLoadingRecipes={isLoadingFeed && !feedHasSettledRef.current}
+                collectionLoading={isLoadingFeed}
+                collectionHasMore={Boolean(feedNextToken)}
+                onLoadMore={() => {
+                  if (feedNextToken) void loadRecipes(feedNextToken);
+                }}
+                recipesError={feedError}
+                onRetryRecipes={() =>
+                  void loadRecipes(failedFeedTokenRef.current)
+                }
+                paginated={hasBrowseApi(client)}
+                publishedHasMore={
+                  collectionPages[`owner:${currentUserId}`]
+                    ? Boolean(
+                        collectionPages[`owner:${currentUserId}`].nextToken
+                      )
+                    : null
+                }
+                savedHasMore={
+                  collectionPages[`saved:${currentUserId}`]
+                    ? Boolean(
+                        collectionPages[`saved:${currentUserId}`].nextToken
+                      )
+                    : null
+                }
+                onSaveKitchenIdentity={saveKitchenIdentity}
+                publishedRecipes={publishedProfileRecipes.map((r) => ({
                   id: r.id,
                   title: r.name,
                   time: r.time,
                   image: r.image,
                   likes: 0,
-                  saves: recipeSaves[r.id] ?? 0,
+                  saves: recipeSaves[r.id],
                 }))}
-              savedRecipes={savedRecipes.map((r) => ({
-                id: r.id,
-                title: r.name,
-                time: r.time,
-                image: r.image,
-                likes: 0,
-                saves: recipeSaves[r.id] ?? 0,
-              }))}
-              favoriteRecipeIds={favoriteRecipeIds}
-              pendingFavoriteRecipeIds={pendingFavoriteRecipeIds}
-              onToggleFavorite={toggleFavoriteRecipe}
-              onNewRecipe={startCreateRecipe}
-              onOpenRecipe={(recipeId: string | number) => {
-                const recipe = feedRecipes.find(
-                  (r) => r.id === String(recipeId)
-                );
-                if (recipe) void expandRecipe(recipe);
-              }}
-              onRecipeOptions={(recipeId: string | number) => {
-                void startEditRecipe(String(recipeId), currentUserId || '');
-              }}
-              onProfileUpdated={saveProfileChanges}
-            />
-          )}
+                savedRecipes={savedRecipes.map((r) => ({
+                  id: r.id,
+                  title: r.name,
+                  time: r.time,
+                  image: r.image,
+                  likes: 0,
+                  saves: recipeSaves[r.id],
+                }))}
+                favoriteRecipeIds={favoriteRecipeIds}
+                pendingFavoriteRecipeIds={pendingFavoriteRecipeIds}
+                onToggleFavorite={toggleFavoriteRecipe}
+                onNewRecipe={startCreateRecipe}
+                onOpenRecipe={(recipeId: string | number) => {
+                  const recipe = feedRecipes.find(
+                    (r) => r.id === String(recipeId)
+                  );
+                  if (recipe) void expandRecipe(recipe);
+                }}
+                onRecipeOptions={(recipeId: string | number) => {
+                  void startEditRecipe(String(recipeId), currentUserId || '');
+                }}
+                onProfileUpdated={saveProfileChanges}
+              />
+            ))}
         </section>
 
         <aside
           className={`min-h-0 gap-4 ${
             currentView === 'Build'
-              ? 'grid lg:col-start-2 lg:row-start-2 lg:grid-rows-[minmax(0,1fr)]'
+              ? `grid ${isAuthenticated ? 'lg:col-start-2 lg:row-start-3 xl:col-start-3 xl:row-start-2' : 'lg:col-start-2 lg:row-start-2'}`
               : 'hidden'
           }`}
         >
           <section
-            className={`ak-panel relative min-h-0 overflow-hidden ${
+            className={`relative min-h-0 ${
               currentView === 'Build' ? 'flex flex-col' : 'hidden'
             }`}
           >
-            <div className="border-b border-[var(--theme-border)] px-5 py-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <p className="ak-eyebrow mb-2 text-[var(--theme-text-muted)]">
-                    Before you share
-                  </p>
-                  <h2 className="font-heading text-lg font-semibold text-[var(--theme-text)]">
-                    Preview
-                  </h2>
-                  <p className="mt-0.5 text-xs text-[var(--theme-text-muted)]">
-                    {isEditingRecipe
-                      ? 'Review your updates'
-                      : 'Updates as you write'}
-                  </p>
-                </div>
-                {isAuthenticated && (
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => {
-                        if (draftId && currentUserId) {
-                          if (draftAutosaveTimeoutRef.current)
-                            clearTimeout(draftAutosaveTimeoutRef.current);
-                          void draftSaveInFlightRef.current
-                            .then(() =>
-                              deleteRecipeDraft(currentUserId, draftId)
-                            )
-                            .catch((error) =>
-                              console.error(
-                                'Failed to discard unfinished recipe:',
-                                error
-                              )
-                            );
-                        }
-                        setDraft(EMPTY_RECIPE_DRAFT);
-                        setDraftId(null);
-                        setDraftImageDataUrl(null);
-                        setEditingRecipeId(null);
-                        setSelectedImageFile(null);
-                        setImagePreviewUrl(neutralImagePlaceholder);
-                        setPublishMessage('');
-                        setPublishMessageTone('error');
-                        setCurrentView('Discover');
-                        navigate('/discover');
-                      }}
-                      className="ak-button-secondary rounded-xl px-4 py-2.5 text-sm"
-                    >
-                      Cancel
-                    </button>
-                    <Button
-                      onClick={publishRecipe}
-                      isLoading={isPublishing}
-                      disabled={isPublishing || !draftHydrated}
-                    >
-                      {isPublishing
-                        ? isEditingRecipe
-                          ? 'Saving...'
-                          : 'Publishing...'
-                        : isEditingRecipe
-                          ? 'Save changes'
-                          : 'Publish'}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <div
+              className="ak-editor-preview"
+              tabIndex={0}
+              role="region"
+              aria-label="Recipe preview"
+            >
               <article className="ak-recipe-card overflow-hidden">
                 {isPlaceholder(imagePreviewUrl) ? (
-                  <div
+                  <button
+                    type="button"
                     className="ak-recipe-media group flex w-full cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-[var(--theme-border)] bg-[var(--theme-surface-alt)] transition-all hover:border-[var(--theme-text)] hover:bg-[var(--theme-surface)]"
-                    role="button"
-                    tabIndex={0}
-                    aria-label="Add Photo"
+                    aria-label="Add photo"
                     onClick={() => {
                       if (!isAuthenticated) {
                         onRequestAuth?.();
                         return;
                       }
-                      const input = document.querySelector<HTMLInputElement>(
-                        '#recipe-photo-input-sidebar'
-                      );
-                      input?.click();
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        if (!isAuthenticated) {
-                          onRequestAuth?.();
-                          return;
-                        }
-                        const input = document.querySelector<HTMLInputElement>(
-                          '#recipe-photo-input-sidebar'
-                        );
-                        input?.click();
-                      }
+                      recipePhotoInputRef.current?.click();
                     }}
                   >
                     <svg
@@ -4799,16 +5757,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                     <span className="text-sm font-medium text-[var(--theme-text-muted)] transition-all group-hover:text-[var(--theme-accent)]">
                       Add Photo
                     </span>
-                    <input
-                      id="recipe-photo-input-sidebar"
-                      type="file"
-                      accept="image/*"
-                      onChange={(event) =>
-                        updateImageFile(event.target.files?.[0])
-                      }
-                      className="sr-only"
-                    />
-                  </div>
+                  </button>
                 ) : (
                   <img
                     src={imagePreviewUrl}
@@ -4836,7 +5785,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                     <div className="mt-4 flex flex-wrap gap-1.5">
                       {draft.prepTime && (
                         <span className="rounded-full bg-[var(--theme-accent)]/10 px-2.5 py-1 text-xs font-medium text-[var(--theme-accent-strong)]">
-                          {draft.prepTime}
+                          {formatRecipeTime(draft.prepTime)}
                         </span>
                       )}
                       {draft.tags.map((tag) => (
@@ -4914,8 +5863,43 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             </div>
           </section>
         </aside>
-      </div>
+      </WorkspaceScroll>
       <WorkspaceFooter />
+
+      {showDiscardDraft && (
+        <AccessibleDialog
+          label="Discard this draft?"
+          onClose={() => {
+            if (!discardingDraft) setShowDiscardDraft(false);
+          }}
+        >
+          <section className="ak-panel mx-auto my-8 w-full max-w-md p-6">
+            <h2 className="text-2xl">Discard this draft?</h2>
+            <p className="mt-3 text-sm leading-6 text-[var(--theme-text-muted)]">
+              Your unpublished changes will be removed from this device.{' '}
+              {isEditingRecipe
+                ? 'Your published recipe will not change.'
+                : 'This cannot be undone.'}
+            </p>
+            <div className="mt-6 flex flex-wrap justify-end gap-3">
+              <Button
+                variant="secondary"
+                disabled={discardingDraft}
+                onClick={() => setShowDiscardDraft(false)}
+              >
+                Keep editing
+              </Button>
+              <Button
+                variant="danger"
+                isLoading={discardingDraft}
+                onClick={() => void discardDraft()}
+              >
+                Discard draft
+              </Button>
+            </div>
+          </section>
+        </AccessibleDialog>
+      )}
 
       {!expandedRecipe &&
         expandedRecipeMessage &&
@@ -4960,7 +5944,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             >
               <div className="ak-recipe-dialog-toolbar">
                 <span>
-                  <BookOpen size={17} aria-hidden="true" /> The recipe grimoire
+                  <BookOpen size={17} aria-hidden="true" /> Recipe
                 </span>
                 <button
                   type="button"

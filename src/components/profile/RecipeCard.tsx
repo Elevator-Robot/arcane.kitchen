@@ -79,7 +79,9 @@ export default function RecipeCard({
                 event.stopPropagation();
                 onToggleFavorite?.(String(recipe.id));
               }}
-              disabled={isPendingFavorite || !onToggleFavorite}
+              disabled={
+                isPendingFavorite || !onToggleFavorite || recipe.saves == null
+              }
               aria-pressed={isFavorited}
               aria-label={
                 isFavorited ? `Unsave ${recipe.title}` : `Save ${recipe.title}`
@@ -91,7 +93,7 @@ export default function RecipeCard({
                 fill={isFavorited ? 'currentColor' : 'none'}
                 aria-hidden="true"
               />
-              <span>{recipe.saves ?? 0}</span>
+              <span>{recipe.saves ?? '—'}</span>
             </Button>
           </div>
 

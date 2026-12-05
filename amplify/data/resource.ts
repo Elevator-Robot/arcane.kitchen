@@ -5,6 +5,7 @@ import { Runtime } from 'aws-cdk-lib/aws-lambda';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { adminActions } from '../functions/admin-actions/resource';
+import { browseCollections } from '../functions/browse-collections/resource';
 
 export const listAdminUsers = defineFunction((scope) => {
   const lambda = new NodejsFunction(scope, 'ListAdminUsers', {
@@ -20,6 +21,13 @@ export const listAdminUsers = defineFunction((scope) => {
 
 export const schema = a
   .schema({
+    browseCollection: a
+      .query()
+      .arguments({ request: a.json().required() })
+      .returns(a.json())
+      .authorization((allow) => [allow.authenticated(), allow.guest()])
+      .handler(a.handler.function(browseCollections)),
+
     AdminUser: a.customType({
       userId: a.string().required(),
       username: a.string().required(),
@@ -197,6 +205,11 @@ export const schema = a
         allow.group('Admins'),
         allow.authenticated().to(['read']),
         allow.guest().to(['read']),
+      ])
+      .secondaryIndexes((index) => [
+        index('recipeId')
+          .name('recipeIngredientsByRecipe')
+          .queryField('recipeIngredientsByRecipe'),
       ]),
 
     Favorite: a

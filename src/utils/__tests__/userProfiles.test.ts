@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildSuggestedUsername,
   getProfileUsernameFromPath,
+  getUserProfileByUsername,
   getRecipeIdFromPath,
   getRouteTargetFromPathname,
   isUsernameChangeAllowed,
@@ -15,6 +16,24 @@ import {
 } from '../userProfiles';
 
 describe('userProfiles helpers', () => {
+  it('distinguishes a failed route lookup from an absent profile when strict', async () => {
+    const client = {
+      models: {
+        UserProfile: {
+          list: async () => ({
+            data: [],
+            errors: [{ message: 'Private diagnostic' }],
+          }),
+        },
+      },
+    };
+    await expect(
+      getUserProfileByUsername('cook', client, 'identityPool', true)
+    ).rejects.toThrow('Private diagnostic');
+    await expect(
+      getUserProfileByUsername('cook', client, 'identityPool')
+    ).resolves.toBeNull();
+  });
   it('sanitizes usernames to a slug-like format', () => {
     expect(sanitizeUsername('  Chef Riddle!  ')).toBe('chefriddle');
     expect(sanitizeUsername('Goblin_42')).toBe('goblin_42');
