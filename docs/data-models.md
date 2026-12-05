@@ -16,6 +16,7 @@ Main fields:
 - `createdBy` (required; synchronized to the owner's `UserProfile.username`, stored as `@username`)
 - `description`
 - `instructions` (array of strings)
+- `ingredients` (optional JSON array of `{ name, amount, unit }`; new writes save this atomically with the recipe)
 - `prepTime`
 - `tags` (array of strings)
 - `imageUrl`
@@ -32,6 +33,7 @@ Auth:
 - Members of the Cognito `Admins` group can create/update/delete/read
 - Authenticated users can read
 - Guests can read
+- Only admins/privileged backend resources can write moderation metadata; owners cannot unhide moderated records.
 
 ## `FeaturedRecipe`
 
@@ -49,7 +51,7 @@ Purpose: stores the administrator-selected recipe shown in the Emporium sidebar.
 
 ## `Ingredient`
 
-Purpose: stores ingredient names.
+Purpose: stores legacy ingredient names. New recipe writes use `Recipe.ingredients`.
 
 Main fields:
 
@@ -58,12 +60,14 @@ Main fields:
 
 Auth:
 
-- Authenticated users can create/update/delete/read
+- Admins can create/update/delete/read; ordinary authenticated users can read
 - Guests can read
 
 ## `RecipeIngredient`
 
-Purpose: links recipes to ingredients and stores quantity details.
+Purpose: links legacy recipes to ingredients and stores quantity details. The app
+reads these paginated joins only when `Recipe.ingredients` is null; editing a legacy
+recipe writes the inline field without deleting historical joins.
 
 Main fields:
 
@@ -74,7 +78,7 @@ Main fields:
 
 Auth:
 
-- Authenticated users can create/update/delete/read
+- Admins can create/update/delete/read; ordinary authenticated users can read
 - Guests can read
 
 ## `Favorite`
@@ -89,7 +93,8 @@ Main fields:
 
 Auth:
 
-- Owner-only access based on `userId`
+- Owner writes based on `userId`; admins can manage records
+- Authenticated users and guests can read (including public save totals); only the UI collection is private
 
 ## `Comment`
 
@@ -129,12 +134,13 @@ Main fields:
 
 - `id` (auto-generated)
 - `userId` (required, owner)
-- `username` (required; GSI key — renames delete + recreate the row, cannot UpdateItem a GSI key)
+- `username` (required; mutable GSI key — renames update the existing row)
 - `displayName` (required)
 - `bio`
 - `avatar` (preset filename)
 - `kitchenIdentity` (optional JSON): `theme`, `calling`, `familiar`, `motto`, `quest`, `sideQuest`, `pantry`, `signatureRecipeId`. The persisted `theme` and `calling` keys are presented as Birthsign and Sanctuary; their legacy option IDs remain stable. `motto` and `pantry` are retained in stored JSON for compatibility but have no editor or profile display. Defaults and limits live in `src/utils/kitchenIdentity.ts`; presets represent creative choices rather than earned achievements.
 - `needsUsernameSetup`
+- `usernameUpdatedAt` (persists the UI's name-change cooldown)
 - `isBanned`
 - `isDeleted`
 - `contentHidden`
@@ -146,8 +152,9 @@ Indexes:
 - `secondaryIndexes([index('username'), index('userId')])`
 
 Username uniqueness is enforced server-side by
-`isUsernameTakenServerSide` (backend list check) on create/rename; a small
-race window is accepted because no Lambda is involved.
+`isUsernameTakenServerSide` (backend GSI query, with a paginated scan fallback)
+on create/rename; failed checks reject the save. A small race window remains
+because checking availability and writing the profile are separate operations.
 
 On login, the backend profile is reconciled first. Cognito attributes are used
 only to seed a missing `UserProfile` row and do not overwrite an existing row.
@@ -164,6 +171,7 @@ Auth:
 - Owners can create/update their profile through `ownerDefinedIn('userId')`
 - Authenticated users and guests can read public profiles
 - Members of the Cognito `Admins` group can access moderation operations
+- Owners cannot write moderation flags or moderator attribution fields
 
 ## `AdminAuditLog`
 
@@ -187,6 +195,8 @@ Auth:
 
 - The Cognito `Admins` group has backend-authorized mutation access to
   `Recipe` and `Comment` records, including records the admin does not own.
-- Moderation fields, `UserProfile`, and `AdminAuditLog` are now represented in
-  the schema; privileged moderation functions and content filtering are still
-  implementation work.
+- The admin Lambda performs privileged moderation and audit writes; ordinary
+  owners cannot change moderation metadata.
+- Complete server-enforced hidden-content and ban filtering remains follow-up
+  work. Client-side filtering, including shared links, is not an authorization
+  boundary. See `docs/repository-review.md`.

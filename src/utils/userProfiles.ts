@@ -2,6 +2,7 @@ import {
   normalizeKitchenIdentity,
   type KitchenIdentity,
 } from './kitchenIdentity';
+import { listAllModelPages, requireModelResult } from './modelPages';
 
 export type UserProfile = {
   userId: string;
@@ -161,7 +162,7 @@ export const buildSuggestedUsername = (
 
   // Prefer a sanitized display name if it produces a usable handle
   const namePart = sanitizeUsername(displayName).replace(/^cook$/, '');
-  if (namePart) {
+  if (validateUsername(namePart)) {
     const candidate = `${namePart}`.slice(0, 20);
     if (!normalizedExisting.has(candidate)) return candidate;
   }
@@ -446,6 +447,7 @@ export type BackendUserProfileRecord = {
   needsUsernameSetup?: boolean | null;
   createdAt?: string;
   updatedAt?: string;
+  usernameUpdatedAt?: string | null;
 };
 
 /**
@@ -467,6 +469,12 @@ export const userProfileFromBackend = (
   createdAt: record.createdAt ?? new Date(0).toISOString(),
   updatedAt: record.updatedAt ?? new Date(0).toISOString(),
   needsUsernameSetup: Boolean(record.needsUsernameSetup),
+  ...(record.usernameUpdatedAt
+    ? {
+        usernameUpdatedAt: record.usernameUpdatedAt,
+        lastUsernameChange: Date.parse(record.usernameUpdatedAt),
+      }
+    : {}),
 });
 
 export type UserProfileIndex = {
@@ -498,8 +506,8 @@ const toBackendProfileRecord = (profile: UserProfile) => ({
   userId: profile.userId,
   username: profile.username,
   displayName: profile.displayName,
-  bio: profile.bio || undefined,
-  avatar: profile.avatar || undefined,
+  bio: profile.bio,
+  avatar: profile.avatar,
   ...(profile.kitchenIdentity
     ? {
         kitchenIdentity: JSON.stringify(
@@ -508,9 +516,31 @@ const toBackendProfileRecord = (profile: UserProfile) => ({
       }
     : {}),
   needsUsernameSetup: profile.needsUsernameSetup,
+  ...(profile.usernameUpdatedAt
+    ? { usernameUpdatedAt: profile.usernameUpdatedAt }
+    : {}),
 });
 
 const DEFAULT_AUTH_MODE = 'userPool';
+
+/** Use existing GSIs when outputs expose them; retain legacy/preview clients. */
+const queryBackendProfiles = (
+  client: any,
+  field: 'userId' | 'username',
+  value: string,
+  authMode: 'userPool' | 'identityPool' = DEFAULT_AUTH_MODE
+) => {
+  const model = client.models.UserProfile;
+  const index =
+    field === 'userId'
+      ? model.listUserProfileByUserId
+      : model.listUserProfileByUsername;
+  return listAllModelPages<BackendUserProfileRecord>((nextToken) =>
+    typeof index === 'function'
+      ? index({ [field]: value }, { authMode, nextToken })
+      : model.list({ filter: { [field]: { eq: value } }, authMode, nextToken })
+  );
+};
 
 /** Persist customization before updating the UI; never claim a failed save succeeded. */
 export async function saveKitchenIdentityToBackend(
@@ -521,20 +551,10 @@ export async function saveKitchenIdentityToBackend(
   const model = client?.models?.UserProfile;
   if (!profile.userId || !model?.list)
     throw new Error('Profile storage is unavailable.');
-  let nextToken: string | null | undefined;
-  let existing: BackendUserProfileRecord | undefined;
-  do {
-    const result = await model.list({
-      filter: { userId: { eq: profile.userId } },
-      authMode: DEFAULT_AUTH_MODE,
-      nextToken,
-    });
-    if (result.errors?.length) throw new Error('Profile could not be loaded.');
-    existing = result.data?.find(
-      (entry: BackendUserProfileRecord) => entry.userId === profile.userId
-    );
-    nextToken = result.nextToken;
-  } while (!existing && nextToken);
+  const profiles = requireModelResult(
+    await queryBackendProfiles(client, 'userId', profile.userId)
+  );
+  const existing = profiles.find((entry) => entry.userId === profile.userId);
 
   const kitchenIdentity = normalizeKitchenIdentity(identity);
   const updated = {
@@ -578,16 +598,21 @@ export const isUsernameTakenServerSide = async (
   if (!normalized || !client?.models?.UserProfile) return false;
 
   try {
-    const { data = [], errors } = await client.models.UserProfile.list({
-      filter: { username: { eq: normalized } },
-      authMode: DEFAULT_AUTH_MODE,
-    });
-    if (errors?.length) return false;
+    const { data, errors } = await queryBackendProfiles(
+      client,
+      'username',
+      normalized
+    );
+    if (errors?.length)
+      throw new Error('Name availability could not be checked.');
     return data.some(
       (profile: any) => String(profile.userId) !== String(excludeUserId)
     );
-  } catch {
-    return false;
+  } catch (error) {
+    console.error('Failed to check username availability:', error);
+    throw new Error(
+      'Name availability could not be checked. Please try again.'
+    );
   }
 };
 
@@ -604,10 +629,12 @@ export const getUserProfileByUsername = async (
   if (!normalized || !client?.models?.UserProfile) return null;
 
   try {
-    const { data = [], errors } = await client.models.UserProfile.list({
-      filter: { username: { eq: normalized } },
-      authMode,
-    });
+    const { data, errors } = await queryBackendProfiles(
+      client,
+      'username',
+      normalized,
+      authMode
+    );
     if (errors?.length) return null;
     const first = data[0];
     return first ? userProfileFromBackend(first) : null;
@@ -628,9 +655,9 @@ export const listUserProfilesFromBackend = async (
   if (!client?.models?.UserProfile) return [];
 
   try {
-    const { data = [], errors } = await client.models.UserProfile.list({
-      authMode,
-    });
+    const { data, errors } = await listAllModelPages<any>((nextToken) =>
+      client.models.UserProfile.list({ authMode, nextToken })
+    );
     if (errors?.length) return [];
     return data.map((record: any) => userProfileFromBackend(record));
   } catch {
@@ -643,8 +670,8 @@ export const listUserProfilesFromBackend = async (
  *
  * - Only the profile(s) owned by `ownerUserId` are reconciled, so this helper
  *   can never create or overwrite another user's record.
- * - Username changes must delete + recreate the row because `username` is a GSI
- *   key and cannot be updated in place by DynamoDB.
+ * - Username changes update the existing row. Secondary index keys are mutable;
+ *   deleting first would lose the profile on a conflict or failed create.
  * - A server-side availability check rejects a handle that another user has
  *   already claimed (the local-only check remains for instant UX feedback).
  *
@@ -654,9 +681,13 @@ export const listUserProfilesFromBackend = async (
 export const syncUserProfilesToBackend = async (
   profiles: Record<string, UserProfile>,
   client: any,
-  ownerUserId?: string | null
+  ownerUserId?: string | null,
+  { strict = false }: { strict?: boolean } = {}
 ) => {
-  if (!client?.models?.UserProfile || !client?.models?.UserProfile.list) return;
+  if (!client?.models?.UserProfile?.list || !ownerUserId) {
+    if (strict) throw new Error('Profile storage is unavailable.');
+    return;
+  }
 
   const entries = ownerUserId
     ? Object.entries(profiles).filter(
@@ -668,50 +699,52 @@ export const syncUserProfilesToBackend = async (
     if (!userId || !profile.username) continue;
 
     try {
-      const existingResult = await client.models.UserProfile.list({
-        filter: { userId: { eq: userId } },
-        authMode: DEFAULT_AUTH_MODE,
-      });
-      const existing = existingResult?.data?.[0];
+      const existingResult = await queryBackendProfiles(
+        client,
+        'userId',
+        userId
+      );
+      const existingRows = requireModelResult(existingResult);
+      const existing = existingRows[0];
 
       if (existing?.id) {
         if (existing.username !== profile.username) {
-          // Rename: delete the row (its id is the username GSI key owner) and
-          // create a fresh one with the new handle.
-          await client.models.UserProfile.delete(
-            { id: existing.id },
-            { authMode: DEFAULT_AUTH_MODE }
-          );
           if (
             await isUsernameTakenServerSide(profile.username, userId, client)
           ) {
-            continue;
+            throw new Error(
+              'That name is already taken. Please choose another.'
+            );
           }
-          await client.models.UserProfile.create(
-            toBackendProfileRecord(profile),
-            { authMode: DEFAULT_AUTH_MODE }
-          );
-          continue;
         }
 
-        await client.models.UserProfile.update(
-          {
-            id: existing.id,
-            ...toBackendProfileRecord(profile),
-          },
-          { authMode: DEFAULT_AUTH_MODE }
+        requireModelResult(
+          await client.models.UserProfile.update(
+            {
+              id: existing.id,
+              ...toBackendProfileRecord(profile),
+            },
+            { authMode: DEFAULT_AUTH_MODE }
+          )
         );
         continue;
       }
 
       if (await isUsernameTakenServerSide(profile.username, userId, client)) {
-        continue;
+        throw new Error('That name is already taken. Please choose another.');
       }
 
-      await client.models.UserProfile.create(toBackendProfileRecord(profile), {
-        authMode: DEFAULT_AUTH_MODE,
-      });
-    } catch {
+      requireModelResult(
+        await client.models.UserProfile.create(
+          toBackendProfileRecord(profile),
+          {
+            authMode: DEFAULT_AUTH_MODE,
+          }
+        )
+      );
+    } catch (error) {
+      if (strict) throw error;
+      console.error('Failed to synchronize user profile:', error);
       // best effort: the local cache + Cognito mirrors keep the session working
     }
   }
@@ -729,10 +762,7 @@ export const reconcileUserProfileOnLogin = async (
   const userId = currentUser?.userId || userAttributes?.sub;
   if (!userId || !client?.models?.UserProfile?.list) return;
 
-  const result = await client.models.UserProfile.list({
-    filter: { userId: { eq: String(userId) } },
-    authMode: DEFAULT_AUTH_MODE,
-  });
+  const result = await queryBackendProfiles(client, 'userId', String(userId));
   if (result.errors?.length) return;
 
   const backendProfile = result.data?.[0];

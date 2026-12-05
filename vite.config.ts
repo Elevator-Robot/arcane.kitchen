@@ -23,7 +23,7 @@ export default defineConfig({
     }),
   ],
   test: {
-    include: ['src/**/*.{test,spec}.{ts,tsx}'],
+    include: ['src/**/*.{test,spec}.{ts,tsx}', 'amplify/**/*.test.ts'],
     globals: true,
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',

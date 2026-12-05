@@ -12,8 +12,6 @@ import PresetGrid from './PresetGrid';
 import ChefNote from './ChefNote';
 import {
   loadUserProfiles,
-  saveUserProfiles,
-  upsertUserProfile,
   sanitizeUsername,
   validateUsername,
   isUsernameChangeAllowed,
@@ -32,11 +30,15 @@ const PROFILE_BIO_LIMIT = 500;
 type Props = {
   user: User;
   isOwnProfile?: boolean;
-  onSelectPreset?: (file: string) => void;
+  onSelectPreset?: (file: string) => void | Promise<void>;
   onEditBirthsign?: () => void;
   showAvatarModal?: boolean;
   onCloseAvatar?: () => void;
-  onProfileUpdated?: (next: { handle?: string; bio?: string }) => void;
+  onProfileUpdated?: (next: {
+    handle?: string;
+    bio?: string;
+    avatar?: string;
+  }) => void | Promise<void>;
   children?: ReactNode;
 };
 
@@ -69,6 +71,9 @@ export default function ProfileHeader({
   }, [showAvatarModal, user.handle]);
   const [draftBio, setDraftBio] = useState(user.bio || '');
   const [isEditingBio, setIsEditingBio] = useState(false);
+  const [bioError, setBioError] = useState('');
+  const [savingBio, setSavingBio] = useState(false);
+  const savingBioRef = useRef(false);
   const bioInputRef = useRef<HTMLTextAreaElement>(null);
   const existingProfile = isOwnProfile
     ? loadUserProfiles()[String(user.id || 'current')]
@@ -110,17 +115,13 @@ export default function ProfileHeader({
     setSavingIdentity(true);
     setIdentityError('');
     try {
-      if (selectedPreset && onSelectPreset)
-        await onSelectPreset(selectedPreset);
-      if (handleChanged && onProfileUpdated) {
-        // Re-read after the portrait update so the rename preserves it.
-        const updated = upsertUserProfile(loadUserProfiles(), {
-          userId,
-          username: desired,
+      if (onProfileUpdated)
+        await onProfileUpdated({
+          ...(handleChanged ? { handle: desired } : {}),
+          ...(selectedPreset ? { avatar: selectedPreset } : {}),
         });
-        saveUserProfiles(updated);
-        await onProfileUpdated({ handle: desired });
-      }
+      else if (selectedPreset && onSelectPreset)
+        await onSelectPreset(selectedPreset);
       onCloseAvatar?.();
     } catch (error) {
       console.error('Failed to save profile identity:', error);
@@ -142,6 +143,28 @@ export default function ProfileHeader({
     input.focus({ preventScroll: true });
     input.setSelectionRange(input.value.length, input.value.length);
   }, [isEditingBio]);
+
+  const saveBio = async () => {
+    if (!onProfileUpdated || savingBioRef.current) return;
+    savingBioRef.current = true;
+    setSavingBio(true);
+    setBioError('');
+    try {
+      await onProfileUpdated({ bio: draftBio });
+      setIsEditingBio(false);
+    } catch (error) {
+      console.error('Failed to save profile bio:', error);
+      setBioError(
+        getUserFacingErrorMessage(
+          error,
+          'Your note could not be saved. Please try again.'
+        )
+      );
+    } finally {
+      savingBioRef.current = false;
+      setSavingBio(false);
+    }
+  };
 
   return (
     <>
@@ -193,6 +216,7 @@ export default function ProfileHeader({
                   className="absolute inset-0 w-full cursor-text rounded-sm bg-transparent transition-colors hover:bg-[var(--theme-focus)]"
                   onClick={() => {
                     setDraftBio(user.bio || '');
+                    setBioError('');
                     setIsEditingBio(true);
                   }}
                 />
@@ -204,47 +228,50 @@ export default function ProfileHeader({
                   onChange={(e) => setDraftBio(e.target.value)}
                   aria-label="bio"
                   maxLength={PROFILE_BIO_LIMIT}
+                  disabled={savingBio}
                   placeholder="Add a little lore about your kitchen."
                   className="ak-bio-text absolute inset-0 h-full w-full resize-none overflow-hidden border-0 bg-transparent outline-none"
                 />
               )}
             </div>
             {isEditingBio && isOwnProfile && (
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--theme-border)] pt-3">
-                <span className="text-xs tabular-nums text-[var(--theme-text-muted)]">
-                  {draftBio.length}/{PROFILE_BIO_LIMIT}
-                </span>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsEditingBio(false);
-                      setDraftBio(user.bio || '');
-                    }}
-                    className="ak-button-secondary rounded-xl px-4 py-2 text-sm"
+              <>
+                {bioError && (
+                  <p
+                    role="alert"
+                    className="mt-3 text-sm text-[var(--theme-error)]"
                   >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const userId = String(user.id || 'current');
-                      const profiles = loadUserProfiles();
-                      const updated = upsertUserProfile(profiles, {
-                        userId,
-                        bio: draftBio,
-                      });
-                      saveUserProfiles(updated);
-                      setIsEditingBio(false);
-                      if (onProfileUpdated) onProfileUpdated({ bio: draftBio });
-                    }}
-                    style={{ backgroundColor: actionColor }}
-                    className="ak-button-primary rounded-xl px-4 py-2 text-sm"
-                  >
-                    Save
-                  </button>
+                    {bioError}
+                  </p>
+                )}
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--theme-border)] pt-3">
+                  <span className="text-xs tabular-nums text-[var(--theme-text-muted)]">
+                    {draftBio.length}/{PROFILE_BIO_LIMIT}
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={savingBio}
+                      onClick={() => {
+                        setIsEditingBio(false);
+                        setDraftBio(user.bio || '');
+                      }}
+                      className="ak-button-secondary rounded-xl px-4 py-2 text-sm"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void saveBio()}
+                      disabled={savingBio || !onProfileUpdated}
+                      style={{ backgroundColor: actionColor }}
+                      className="ak-button-primary rounded-xl px-4 py-2 text-sm"
+                    >
+                      {savingBio ? 'Saving…' : 'Save'}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              </>
             )}
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--theme-text-muted)]">

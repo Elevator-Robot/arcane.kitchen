@@ -52,16 +52,43 @@ if ('serviceWorker' in navigator) {
         });
     });
   } else {
-    navigator.serviceWorker.getRegistrations().then((registrations) => {
-      registrations.forEach((registration) => registration.unregister());
-    });
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) =>
+        Promise.all(
+          registrations.map((registration) => {
+            const worker =
+              registration.active ||
+              registration.waiting ||
+              registration.installing;
+            if (worker?.scriptURL === new URL('/sw.js', location.origin).href)
+              return registration.unregister();
+            return false;
+          })
+        )
+      )
+      .catch((error) =>
+        console.error(
+          'Could not unregister the development service worker:',
+          error
+        )
+      );
     // Purge caches left behind by a previously-registered dev SW. They can hold
     // stale/mangled copies of Vite's unhashed modules (e.g. the pre-router
     // RecipeBuilder.tsx) that break the running app even after unregistration.
     if ('caches' in window) {
-      caches.keys().then((names) => {
-        names.forEach((name) => caches.delete(name));
-      });
+      caches
+        .keys()
+        .then((names) =>
+          Promise.all(
+            names
+              .filter((name) => name.startsWith('arcane-kitchen-'))
+              .map((name) => caches.delete(name))
+          )
+        )
+        .catch((error) =>
+          console.error('Could not clear development caches:', error)
+        );
     }
   }
 }

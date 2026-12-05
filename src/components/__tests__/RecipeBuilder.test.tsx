@@ -1,7 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { act, screen, within, waitFor } from '@testing-library/react';
 import { kitchenTheme } from '../../utils/kitchenIdentity';
-import { loadRecipeDraftsForOwner } from '../../utils/recipeDrafts';
+import {
+  EMPTY_RECIPE_DRAFT,
+  loadRecipeDraftsForOwner,
+  saveRecipeDraft,
+} from '../../utils/recipeDrafts';
 import userEvent from '@testing-library/user-event';
 import {
   render,
@@ -41,7 +45,19 @@ const {
   mockIngredientGet,
   mockRecipeIngredientList,
   mockFeaturedRecipeGet,
+  mockRecipeCreate,
+  mockFavoriteCreate,
+  mockFavoriteDelete,
+  mockCommentCreate,
+  mockCommentDelete,
 } = vi.hoisted(() => ({
+  mockRecipeCreate: vi.fn().mockResolvedValue({ data: { id: 'new-id' } }),
+  mockFavoriteCreate: vi
+    .fn()
+    .mockResolvedValue({ data: { id: 'new-favorite' } }),
+  mockFavoriteDelete: vi.fn().mockResolvedValue({ data: {} }),
+  mockCommentCreate: vi.fn().mockResolvedValue({ data: { id: 'new-comment' } }),
+  mockCommentDelete: vi.fn().mockResolvedValue({ data: {} }),
   mockRecipeList: vi.fn().mockResolvedValue({ data: [], errors: undefined }),
   mockRecipeGet: vi.fn().mockResolvedValue({ data: null, errors: undefined }),
   mockFeaturedRecipeGet: vi.fn().mockResolvedValue({ data: null }),
@@ -90,9 +106,7 @@ vi.mock('aws-amplify/data', () => ({
       Recipe: {
         list: mockRecipeList,
         get: mockRecipeGet,
-        create: vi
-          .fn()
-          .mockResolvedValue({ data: { id: 'new-id' }, errors: undefined }),
+        create: mockRecipeCreate,
         update: vi.fn().mockResolvedValue({ data: {}, errors: undefined }),
         delete: vi.fn().mockResolvedValue({ data: {}, errors: undefined }),
       },
@@ -110,8 +124,8 @@ vi.mock('aws-amplify/data', () => ({
       },
       Favorite: {
         list: mockFavoriteList,
-        create: vi.fn().mockResolvedValue({ data: {}, errors: undefined }),
-        delete: vi.fn().mockResolvedValue({ data: {}, errors: undefined }),
+        create: mockFavoriteCreate,
+        delete: mockFavoriteDelete,
       },
       UserProfile: {
         list: mockUserProfileList,
@@ -121,9 +135,9 @@ vi.mock('aws-amplify/data', () => ({
       },
       Comment: {
         list: mockCommentList,
-        create: vi.fn().mockResolvedValue({ data: {}, errors: undefined }),
+        create: mockCommentCreate,
         update: vi.fn().mockResolvedValue({ data: {}, errors: undefined }),
-        delete: vi.fn().mockResolvedValue({ data: {}, errors: undefined }),
+        delete: mockCommentDelete,
       },
     },
   }),
@@ -183,6 +197,15 @@ describe('RecipeBuilder Component', () => {
       .mockReset()
       .mockResolvedValue({ data: {}, errors: undefined });
     mockUpdateUserAttributes.mockClear();
+    mockRecipeCreate.mockClear().mockResolvedValue({ data: { id: 'new-id' } });
+    mockFavoriteCreate
+      .mockClear()
+      .mockResolvedValue({ data: { id: 'new-favorite' } });
+    mockFavoriteDelete.mockClear().mockResolvedValue({ data: {} });
+    mockCommentCreate
+      .mockClear()
+      .mockResolvedValue({ data: { id: 'new-comment' } });
+    mockCommentDelete.mockClear().mockResolvedValue({ data: {} });
     if (typeof indexedDB !== 'undefined') {
       indexedDB.deleteDatabase('arcaneKitchenDraft');
     }
@@ -1116,7 +1139,7 @@ describe('RecipeBuilder Component', () => {
     expect(window.location.pathname).toBe('/recipe/does-not-exist');
   });
 
-  it('uploads recipe images with an authenticated storage access level', async () => {
+  it('uploads photos to the current identity and saves ingredients in one recipe write', async () => {
     const user = userEvent.setup();
     mockRecipeUploadData.mockClear();
 
@@ -1148,14 +1171,21 @@ describe('RecipeBuilder Component', () => {
 
     expect(mockRecipeUploadData).toHaveBeenCalledWith(
       expect.objectContaining({
-        path: expect.stringMatching(/^recipe-images\//),
+        path: expect.any(Function),
         data: imageFile,
         options: expect.objectContaining({
-          accessLevel: 'protected',
           contentType: 'image/png',
         }),
       })
     );
+    const path = mockRecipeUploadData.mock.calls[0][0].path({
+      identityId: 'identity-123',
+    });
+    expect(path).toMatch(/^recipe-images\/identity-123\/[^/]+\.png$/);
+    await waitFor(() => expect(mockRecipeCreate).toHaveBeenCalled());
+    expect(JSON.parse(mockRecipeCreate.mock.calls[0][0].ingredients)).toEqual([
+      { name: 'Flour', amount: '', unit: '' },
+    ]);
   });
 
   it('copies the shared recipe link with immediate feedback', async () => {
@@ -1321,10 +1351,11 @@ describe('RecipeBuilder Component', () => {
 
   it('shows saved recipes from existing favorites', async () => {
     const user = userEvent.setup();
-    window.localStorage.setItem(
-      'arcaneKitchen.favoriteRecipeIds',
-      JSON.stringify(['recipe-1'])
-    );
+    mockFavoriteList.mockResolvedValue({
+      data: [
+        { id: 'legacy-favorite', userId: 'testuser', recipeId: 'recipe-1' },
+      ],
+    });
     mockRecipeList.mockResolvedValue({
       data: [createMockRecipe({ name: 'Saved Recipe' })],
       errors: undefined,
@@ -1346,6 +1377,201 @@ describe('RecipeBuilder Component', () => {
     expect(await screen.findByText('Saved recipes')).toBeInTheDocument();
     expect(screen.getAllByText('Saved Recipe').length).toBeGreaterThan(0);
   }, 20000);
+
+  it('does not import another account’s unscoped favorite cache', async () => {
+    localStorage.setItem(
+      'arcaneKitchen.favoriteRecipeIds',
+      JSON.stringify(['recipe-1'])
+    );
+    mockRecipeList.mockResolvedValue({ data: [createMockRecipe()] });
+    window.history.replaceState({}, '', '/u/test?collection=saved');
+    await renderRecipeBuilder(defaultRecipeBuilderProps);
+    await screen.findByRole('heading', { name: 'Saved recipes' });
+    expect(
+      within(document.getElementById('profile')!).queryByText('Test Recipe')
+    ).not.toBeInTheDocument();
+    expect(mockFavoriteCreate).not.toHaveBeenCalled();
+  });
+
+  it('unsaves existing records using their actual backend IDs', async () => {
+    mockFavoriteList.mockResolvedValue({
+      data: [
+        { id: 'legacy-favorite', userId: 'testuser', recipeId: 'recipe-1' },
+      ],
+    });
+    mockRecipeList.mockResolvedValue({ data: [createMockRecipe()] });
+    const user = userEvent.setup();
+    await renderRecipeBuilder(defaultRecipeBuilderProps);
+    await user.click(
+      await screen.findByRole('button', { name: 'Unsave Test Recipe' })
+    );
+    expect(mockFavoriteDelete).toHaveBeenCalledWith(
+      { id: 'legacy-favorite' },
+      { authMode: 'userPool' }
+    );
+  });
+
+  it('ignores an old account’s delayed favorites response', async () => {
+    let resolve!: (result: unknown) => void;
+    mockFavoriteList.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      })
+    );
+    mockRecipeList.mockResolvedValue({ data: [createMockRecipe()] });
+    const { default: RecipeBuilder } = await import('../RecipeBuilder');
+    const view = render(<RecipeBuilder {...defaultRecipeBuilderProps} />);
+    await screen.findByText('Test Recipe');
+    view.rerender(
+      <RecipeBuilder
+        {...defaultRecipeBuilderProps}
+        currentUser={{ userId: 'another-user', username: 'another' }}
+        userAttributes={{ nickname: 'another' }}
+      />
+    );
+    await act(async () =>
+      resolve({
+        data: [
+          { id: 'old-favorite', recipeId: 'recipe-1', userId: 'testuser' },
+        ],
+      })
+    );
+    expect(
+      await screen.findByRole('button', { name: 'Save Test Recipe' })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Unsave Test Recipe' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('restores an existing recipe photo in an unfinished edit', async () => {
+    await saveRecipeDraft({
+      ownerId: 'testuser',
+      draftId: 'unfinished-edit',
+      editingRecipeId: 'recipe-1',
+      draft: {
+        ...EMPTY_RECIPE_DRAFT,
+        name: 'Edited bread',
+        imageUrl: 'https://example.com/bread.jpg',
+      },
+    });
+    window.history.replaceState({}, '', '/build');
+    await renderRecipeBuilder(defaultRecipeBuilderProps);
+    await screen.findByDisplayValue('Edited bread');
+    expect(screen.getByRole('img', { name: 'Edited bread' })).toHaveAttribute(
+      'src',
+      'https://example.com/bread.jpg'
+    );
+  });
+
+  it('loads every feed page without refetching recipes when authors hydrate', async () => {
+    mockRecipeList
+      .mockClear()
+      .mockImplementation(async ({ nextToken, filter }) =>
+        filter
+          ? { data: [] }
+          : nextToken
+            ? {
+                data: [
+                  createMockRecipe({ id: 'second', name: 'Second-page soup' }),
+                ],
+              }
+            : { data: [], nextToken: 'second' }
+      );
+    await renderRecipeBuilder(defaultRecipeBuilderProps);
+    expect(await screen.findByText('Second-page soup')).toBeInTheDocument();
+    expect(
+      mockRecipeList.mock.calls.filter(([options]) => !options.filter)
+    ).toHaveLength(2);
+  });
+
+  it('does not reopen a stale shared recipe after navigating away', async () => {
+    let resolve!: (result: unknown) => void;
+    mockRecipeGet.mockReturnValue(
+      new Promise((done) => {
+        resolve = done;
+      })
+    );
+    window.history.replaceState({}, '', '/recipe/slow');
+    const user = userEvent.setup();
+    await renderRecipeBuilder(defaultRecipeBuilderProps);
+    await waitFor(() => expect(mockRecipeGet).toHaveBeenCalled());
+    await user.click(screen.getByRole('button', { name: 'Go to Home' }));
+    await act(async () => resolve({ data: createMockRecipe({ id: 'slow' }) }));
+    expect(window.location.pathname + window.location.search).toBe('/discover');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('does not expose hidden recipes through shared links', async () => {
+    mockRecipeGet.mockResolvedValue({
+      data: createMockRecipe({ isHidden: true }),
+    });
+    window.history.replaceState({}, '', '/recipe/recipe-1');
+    await renderRecipeBuilder(unauthenticatedRecipeBuilderProps);
+    expect(
+      await screen.findByText('Recipe could not be found.')
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('keeps a comment draft when GraphQL reports a failed create', async () => {
+    mockRecipeList.mockResolvedValue({
+      data: [createMockRecipe({ ingredients: [] })],
+    });
+    mockCommentCreate.mockResolvedValue({
+      data: null,
+      errors: [{ message: 'private diagnostic' }],
+    });
+    const user = userEvent.setup();
+    await renderRecipeBuilder(defaultRecipeBuilderProps);
+    await user.click(await screen.findByText('Test Recipe'));
+    const dialog = within(
+      await screen.findByRole('dialog', { name: 'Test Recipe' })
+    );
+    await user.type(
+      dialog.getByRole('textbox', { name: 'Add a comment' }),
+      'Keep my note'
+    );
+    await user.click(dialog.getByRole('button', { name: 'Post' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent(
+      'could not be posted'
+    );
+    expect(dialog.getByRole('textbox', { name: 'Add a comment' })).toHaveValue(
+      'Keep my note'
+    );
+  });
+
+  it('does not remove a comment when backend deletion is rejected', async () => {
+    mockRecipeList.mockResolvedValue({
+      data: [createMockRecipe({ ingredients: [] })],
+    });
+    mockCommentList.mockResolvedValue({
+      data: [
+        {
+          id: 'comment',
+          userId: 'testuser',
+          recipeId: 'recipe-1',
+          author: '@test',
+          content: 'Existing note',
+        },
+      ],
+    });
+    mockCommentDelete.mockResolvedValue({
+      data: null,
+      errors: [{ message: 'private diagnostic' }],
+    });
+    const user = userEvent.setup();
+    await renderRecipeBuilder(defaultRecipeBuilderProps);
+    await user.click(await screen.findByText('Test Recipe'));
+    const dialog = within(
+      await screen.findByRole('dialog', { name: 'Test Recipe' })
+    );
+    await user.click(await dialog.findByRole('button', { name: 'Delete' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent(
+      'could not be deleted'
+    );
+    expect(dialog.getByText('Existing note')).toBeInTheDocument();
+  });
 
   it('autosaves unfinished recipes across navigation and restores them directly in the editor', async () => {
     const user = userEvent.setup();

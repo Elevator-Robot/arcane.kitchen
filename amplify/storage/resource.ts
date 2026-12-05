@@ -5,8 +5,11 @@ export const storage = defineStorage({
   access: (allow) => ({
     'recipe-images/*': [
       allow.guest.to(['get']),
-      allow.authenticated.to(['get', 'list', 'write', 'delete']),
+      allow.authenticated.to(['get', 'list']),
       allow.groups(['Admins']).to(['get', 'list', 'write', 'delete']),
+    ],
+    'recipe-images/{entity_id}/*': [
+      allow.entity('identity').to(['write', 'delete']),
     ],
   }),
 });

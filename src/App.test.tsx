@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { type ReactNode } from 'react';
-import App, { AppRouteAware, authServices } from './App';
+import App, { AppRouteAware } from './App';
+import { authServices } from './utils/authServices';
 import { BrowserRouter } from 'react-router-dom';
 
 const {

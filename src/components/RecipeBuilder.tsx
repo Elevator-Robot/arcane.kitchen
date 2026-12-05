@@ -92,9 +92,13 @@ import {
 } from '../utils/kitchenIdentity';
 import { syncProfileToCognito } from '../utils/cognitoProfileSync';
 import { getUserFacingErrorMessage } from '../utils/userFacingErrors';
+import { listAllModelPages, requireModelResult } from '../utils/modelPages';
+import {
+  formatRecipeIngredient,
+  loadRecipeIngredients,
+} from '../utils/recipeIngredients';
 
 const doUploadData = uploadData;
-const RECIPE_BUILDER_FAVORITES_KEY = 'arcaneKitchen.favoriteRecipeIds';
 type RecipeBuilderView = 'Discover' | 'Build' | 'Profile' | 'SavedRecipes';
 
 const viewForPath = (pathname: string): RecipeBuilderView => {
@@ -108,27 +112,9 @@ const viewForPath = (pathname: string): RecipeBuilderView => {
   return 'Discover';
 };
 
-const getInitialFavoriteRecipeIds = (): Set<string> => {
-  if (typeof window === 'undefined' || !window.localStorage) return new Set();
-
-  try {
-    const saved = window.localStorage.getItem(RECIPE_BUILDER_FAVORITES_KEY);
-    if (!saved) return new Set();
-
-    const parsed = JSON.parse(saved);
-    if (!Array.isArray(parsed)) return new Set();
-
-    return new Set(
-      parsed.filter((value): value is string => typeof value === 'string')
-    );
-  } catch {
-    return new Set();
-  }
-};
-
 const getCurrentUserId = (currentUser?: any, userAttributes?: any) =>
   // Owner authorization uses the Cognito subject, never the login username.
-  currentUser?.userId || userAttributes?.sub || currentUser?.username || null;
+  currentUser?.userId || userAttributes?.sub || null;
 
 interface RecipeBuilderProps {
   isAuthenticated: boolean;
@@ -153,15 +139,11 @@ interface FeedRecipe {
   saves: string;
   tags: string[];
   instructions: string[];
+  ingredients?: unknown;
   utensils?: string[];
   createdAt?: string;
   authorHandle?: string;
   authorAvatar?: string;
-}
-
-interface RecipeQuantity {
-  amount?: string;
-  unit?: string;
 }
 
 interface CommentItemData {
@@ -614,7 +596,7 @@ const buildRecipeFingerprint = (draft: RecipeDraft) => {
   ].join('###');
 };
 
-const getRecipeImagePath = (file: File) => {
+const getRecipeImagePath = (file: File, identityId: string) => {
   const extension =
     file.name
       .split('.')
@@ -626,7 +608,7 @@ const getRecipeImagePath = (file: File) => {
       ? crypto.randomUUID()
       : `${Date.now()}`;
 
-  return `recipe-images/${id}.${extension}`;
+  return `recipe-images/${identityId}/${id}.${extension}`;
 };
 
 const hasStorageConfig = () =>
@@ -661,27 +643,6 @@ const getBackendRating = (ratings?: unknown[] | null) => {
   return averageRating(scores);
 };
 
-const parseRecipeQuantity = (value: unknown): RecipeQuantity => {
-  if (!value) return {};
-
-  try {
-    const parsed =
-      typeof value === 'string' ? (JSON.parse(value) as unknown) : value;
-
-    if (parsed && typeof parsed === 'object') {
-      const record = parsed as Record<string, unknown>;
-      return {
-        amount: typeof record.amount === 'string' ? record.amount : '',
-        unit: typeof record.unit === 'string' ? record.unit : '',
-      };
-    }
-  } catch {
-    return {};
-  }
-
-  return {};
-};
-
 const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   isAuthenticated,
   isAdmin = false,
@@ -703,7 +664,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   const isTabLocked = (tab: RecipeBuilderView) =>
     !isAuthenticated && tab === 'Build';
   const [draft, setDraft] = useState<RecipeDraft>(EMPTY_RECIPE_DRAFT);
-  const [feedRecipes, setFeedRecipes] = useState<FeedRecipe[]>([]);
+  const [rawFeedRecipes, setFeedRecipes] = useState<FeedRecipe[]>([]);
   const [adminRevision, setAdminRevision] = useState(0);
   const [featuredRecipe, setFeaturedRecipe] = useState<
     (FeaturedRecipeSummary & { ownerId: string }) | null
@@ -789,15 +750,22 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     'error' | 'success'
   >('error');
   const [recipeShareCopied, setRecipeShareCopied] = useState(false);
-  const [favoriteRecipeIds, setFavoriteRecipeIds] = useState<Set<string>>(
-    getInitialFavoriteRecipeIds
+  const [storedFavoriteRecipeIds, setFavoriteRecipeIds] = useState<Set<string>>(
+    () => new Set()
   );
+  const [favoriteOwnerId, setFavoriteOwnerId] = useState<string | null>(null);
+  const favoritesReadyRef = useRef(false);
+  const favoriteRecordIdsRef = useRef(new Map<string, string[]>());
+  const favoriteWritesRef = useRef(new Set<string>());
+  const favoriteRevisionRef = useRef(0);
   const [pendingFavoriteRecipeIds, setPendingFavoriteRecipeIds] = useState<
     Set<string>
   >(() => new Set());
   const [recipeSaves, setRecipeSaves] = useState<Record<string, number>>({});
   const [expandedRecipeId, setExpandedRecipeId] = useState<string | null>(null);
   const justClosedRecipeIdRef = useRef<string | null>(null);
+  const expandRecipeRef = useRef<(recipe: FeedRecipe) => Promise<void>>();
+  const detailRequestRef = useRef(0);
   const [expandedRecipeIngredients, setExpandedRecipeIngredients] = useState<
     Record<string, string[]>
   >({});
@@ -830,6 +798,10 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [commentInput, setCommentInput] = useState('');
   const [loadingComments, setLoadingComments] = useState(false);
+  const [commentError, setCommentError] = useState('');
+  const [postingComment, setPostingComment] = useState(false);
+  const commentWritesRef = useRef(new Set<string>());
+  const commentsRequestRef = useRef(0);
   const [showMentions, setShowMentions] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
   const [mentionCursor, setMentionCursor] = useState(0);
@@ -850,6 +822,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   const draftAutosaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
+  const draftSaveInFlightRef = useRef<Promise<unknown>>(Promise.resolve());
   const [draftHydrated, setDraftHydrated] = useState(false);
   const tagColorsRef = useRef<Record<string, string>>({});
   const getTagColor = (tag: string) => {
@@ -866,6 +839,17 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     null
   );
   const currentUserId = getCurrentUserId(currentUser, userAttributes);
+  const currentUserIdRef = useRef(currentUserId);
+  currentUserIdRef.current = currentUserId;
+  const draftIdentityRef = useRef({ ownerId: currentUserId, draftId });
+  draftIdentityRef.current = { ownerId: currentUserId, draftId };
+  const favoriteRecipeIds = useMemo(
+    () =>
+      isAuthenticated && favoriteOwnerId === currentUserId
+        ? storedFavoriteRecipeIds
+        : new Set<string>(),
+    [isAuthenticated, favoriteOwnerId, currentUserId, storedFavoriteRecipeIds]
+  );
 
   const PROFILE_CACHE_KEY = currentUserId
     ? `arcaneKitchen.profileCache.${currentUserId}`
@@ -885,10 +869,12 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   const profileAvatar =
     userAttributes?.['custom:avatar'] || cachedProfile?.avatar || null;
   const profileBio = userAttributes?.['custom:bio'] ?? cachedProfile?.bio ?? '';
-  const localProfiles = useMemo(
-    () => loadUserProfiles(),
-    [currentUserId, profileData]
-  );
+  const localProfiles = useMemo(() => {
+    const profiles = loadUserProfiles();
+    if (currentUserId && profileData?.userId === currentUserId)
+      profiles[currentUserId] = profileData;
+    return profiles;
+  }, [currentUserId, profileData]);
   const activeProfile = currentUserId ? localProfiles[currentUserId] : null;
   const activeUsername =
     activeProfile?.username ||
@@ -910,6 +896,23 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   >({});
   const backendProfilesByUsernameRef = useRef(backendProfilesByUsername);
   backendProfilesByUsernameRef.current = backendProfilesByUsername;
+  const feedRecipes = useMemo(
+    () =>
+      rawFeedRecipes.map((recipe) => {
+        const profile =
+          backendProfilesByUserId[recipe.ownerId] ||
+          localProfiles[recipe.ownerId];
+        return profile
+          ? {
+              ...recipe,
+              author: `@${profile.username}`,
+              authorHandle: profile.username,
+              authorAvatar: profile.avatar || undefined,
+            }
+          : recipe;
+      }),
+    [rawFeedRecipes, backendProfilesByUserId, localProfiles]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -1024,10 +1027,13 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     }
     syncedCreatorNameRef.current = creatorName;
     void (async () => {
-      const result = await client.models.Recipe.list({
-        filter: { ownerId: { eq: currentUserId } },
-        authMode: 'userPool',
-      });
+      const result = await listAllModelPages<any>((nextToken) =>
+        client.models.Recipe.list({
+          filter: { ownerId: { eq: currentUserId } },
+          authMode: 'userPool',
+          nextToken,
+        })
+      );
       if (result.errors?.length) return;
       await Promise.all(
         result.data
@@ -1062,6 +1068,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     : null;
 
   const dismissExpandedRecipe = useCallback(() => {
+    detailRequestRef.current += 1;
+    commentsRequestRef.current += 1;
+    setCommentError('');
+    setLoadingComments(false);
+    setPostingComment(false);
     justClosedRecipeIdRef.current = expandedRecipeId;
     setShowRecipeImageLightbox(false);
     setExpandedRecipeId(null);
@@ -1128,15 +1139,18 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
 
     const hydrateDrafts = async () => {
       const records = await loadRecipeDraftsForOwner(currentUserId);
-
-      if (cancelled) return;
-
       const latest = records[0];
+      const restoredImage =
+        latest?.imageDataUrl ||
+        (latest?.draft.imageUrl
+          ? await getRecipeImageSource(latest.draft.imageUrl)
+          : neutralImagePlaceholder);
+      if (cancelled) return;
       setDraft(latest?.draft || EMPTY_RECIPE_DRAFT);
       setDraftId(latest?.id || null);
       setDraftImageDataUrl(latest?.imageDataUrl || null);
       setEditingRecipeId(latest?.editingRecipeId || null);
-      setImagePreviewUrl(latest?.imageDataUrl || neutralImagePlaceholder);
+      setImagePreviewUrl(restoredImage);
       setSelectedImageFile(
         latest?.imageDataUrl
           ? dataUrlToFile(latest.imageDataUrl, 'recipe-image.jpg')
@@ -1243,7 +1257,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         /* ignore */
       }
     }
-  }, [userAttributes]);
+  }, [userAttributes, PROFILE_CACHE_KEY]);
 
   const saveUsernameSetup = async () => {
     if (!currentUserId) return;
@@ -1300,8 +1314,10 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         needsUsernameSetup: false,
       });
 
+      await syncUserProfilesToBackend(nextProfiles, client, currentUserId, {
+        strict: true,
+      });
       saveUserProfiles(nextProfiles);
-      void syncUserProfilesToBackend(nextProfiles, client, currentUserId);
       void syncProfileToCognito({});
       setProfileData(nextProfiles[currentUserId]);
       setProfileSetupOpen(false);
@@ -1314,24 +1330,32 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     }
   };
 
-  const handleSelectAvatarPreset = (file: string) => {
-    const uid = currentUserId || 'current';
+  const saveProfileChanges = async ({
+    handle,
+    bio,
+    avatar,
+  }: {
+    handle?: string;
+    bio?: string;
+    avatar?: string;
+  }) => {
+    if (!isAuthenticated || !currentUserId)
+      throw new Error('Sign in to edit your profile.');
+    const uid = currentUserId;
     const profiles = loadUserProfiles();
     const existingProfile = profiles[uid];
     const updated = upsertUserProfile(profiles, {
       userId: uid,
-      avatar: file,
+      avatar,
       // preserve the saved identity so upsert does not re-derive it from auth
       displayName: existingProfile?.displayName,
-      username: existingProfile?.username,
+      username: handle || existingProfile?.username,
+      bio,
     });
-    saveUserProfiles(updated);
-    void syncUserProfilesToBackend(
-      updated,
-      client,
-      uid === 'current' ? null : uid
-    );
-    void syncProfileToCognito({ avatar: file });
+    await syncUserProfilesToBackend(updated, client, uid, { strict: true });
+    if (currentUserIdRef.current !== uid) return;
+    saveUserProfiles({ ...loadUserProfiles(), [uid]: updated[uid] });
+    void syncProfileToCognito({ avatar, bio });
     setProfileData(updated[uid]);
     const refreshed = updated[uid];
     if (refreshed) {
@@ -1340,10 +1364,25 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         [String(refreshed.userId)]: refreshed,
       }));
       setBackendProfilesByUsername((previous) => ({
-        ...previous,
+        ...Object.fromEntries(
+          Object.entries(previous).filter(
+            ([, profile]) => profile.userId !== uid
+          )
+        ),
         [sanitizeUsername(refreshed.username)]: refreshed,
       }));
     }
+    if (handle && handle !== activeUsername) {
+      navigate(
+        {
+          pathname: getProfileRoutePath(handle),
+          search: location.search,
+          hash: location.hash,
+        },
+        { replace: true }
+      );
+    }
+    onProfileSaved?.();
   };
 
   const isEditingRecipe = Boolean(editingRecipeId);
@@ -1365,7 +1404,9 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
       >['errors'] = undefined;
 
       for (const authMode of authModes) {
-        const result = await client.models.Recipe.list({ authMode });
+        const result = await listAllModelPages<any>((nextToken) =>
+          client.models.Recipe.list({ authMode, nextToken })
+        );
         data = result.data;
         errors = result.errors;
 
@@ -1392,28 +1433,15 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         return;
       }
 
-      const profilesByOwnerId = {
-        ...loadUserProfiles(),
-        ...backendProfilesByUserId,
-      };
-
       const recipes = await Promise.all(
         data
           .filter((recipe: any) => recipe.id && recipe.name && !recipe.isHidden)
           .map(async (recipe: any) => {
-            const profileForOwner = profilesByOwnerId[recipe.ownerId || ''];
-            const authorHandle = profileForOwner?.username || undefined;
-            const authorName = profileForOwner?.username
-              ? `@${profileForOwner.username}`
-              : recipe.createdBy || 'Arcane cook';
-
             return {
               id: recipe.id as string,
               ownerId: recipe.ownerId || '',
               name: recipe.name,
-              author: authorName,
-              authorHandle,
-              authorAvatar: profileForOwner?.avatar,
+              author: recipe.createdBy || 'Arcane cook',
               createdAt: recipe.createdAt
                 ? String(recipe.createdAt)
                 : undefined,
@@ -1426,6 +1454,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
               tags: (recipe.tags?.filter(Boolean) as string[]) ?? [],
               instructions:
                 (recipe.instructions?.filter(Boolean) as string[]) ?? [],
+              ingredients: recipe.ingredients,
               utensils: (recipe.utensils?.filter(Boolean) as string[]) ?? [],
             };
           })
@@ -1448,11 +1477,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         setIsLoadingFeed(false);
       }
     }
-  }, [isAuthenticated, backendProfilesByUserId]);
+  }, [isAuthenticated]);
 
   useEffect(() => {
     loadRecipes();
-  }, [loadRecipes]);
+  }, [loadRecipes, adminRevision]);
 
   const previousAuthenticatedRef = useRef(isAuthenticated);
 
@@ -1487,6 +1516,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    let cancelled = false;
 
     const syncRecipeRoute = async () => {
       const fullPath = `${location.pathname}${location.search}`;
@@ -1514,7 +1544,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         if (matchingRecipe) {
           setExpandedRecipeId(matchingRecipe.id);
           setExpandedRecipeMessage('');
-          void expandRecipe(matchingRecipe);
+          void expandRecipeRef.current?.(matchingRecipe);
           return;
         }
 
@@ -1525,14 +1555,15 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             { authMode }
           );
 
-          if (result.errors?.length || !result.data) {
+          if (cancelled) return;
+          if (result.errors?.length || !result.data || result.data.isHidden) {
             throw new Error('not found');
           }
 
           const recipe = result.data;
           const profilesByOwnerId = {
-            ...backendProfilesByUserId,
             ...loadUserProfiles(),
+            ...backendProfilesByUserId,
           };
           const profileForOwner = profilesByOwnerId[recipe.ownerId || ''];
           const authorHandle = profileForOwner?.username || undefined;
@@ -1548,6 +1579,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             authorHandle,
             createdAt: recipe.createdAt ? String(recipe.createdAt) : undefined,
             description: recipe.description || 'No description yet.',
+            notes: recipe.notes || '',
             image: await getRecipeImageSource(recipe.imageUrl),
             time: recipe.prepTime || 'Prep time open',
             rating: getBackendRating(recipe.ratings),
@@ -1555,17 +1587,20 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             tags: (recipe.tags?.filter(Boolean) as string[]) ?? [],
             instructions:
               (recipe.instructions?.filter(Boolean) as string[]) ?? [],
+            ingredients: recipe.ingredients,
             utensils: (recipe.utensils?.filter(Boolean) as string[]) ?? [],
           };
 
+          if (cancelled) return;
           setFeedRecipes((previous) =>
             previous.some((existing) => existing.id === directRecipe.id)
               ? previous
               : [directRecipe, ...previous]
           );
 
-          void expandRecipe(directRecipe);
+          void expandRecipeRef.current?.(directRecipe);
         } catch {
+          if (cancelled) return;
           setExpandedRecipeId(null);
           setExpandedRecipeMessage('Recipe could not be found.');
         }
@@ -1609,6 +1644,9 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     };
 
     void syncRecipeRoute();
+    return () => {
+      cancelled = true;
+    };
   }, [
     location.pathname,
     location.search,
@@ -1618,6 +1656,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     expandedRecipeId,
     currentView,
     backendProfilesByUserId,
+    navigate,
   ]);
 
   useEffect(() => {
@@ -1627,64 +1666,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   }, [isAuthenticated]);
 
   useEffect(() => {
-    if (!isAuthenticated || !currentUserId) return;
-
-    const loadFavorites = async () => {
-      try {
-        const { data, errors } = await client.models.Favorite.list({
-          filter: {
-            userId: {
-              eq: currentUserId,
-            },
-          },
-          authMode: 'userPool',
-        });
-
-        if (errors?.length) {
-          throw new Error(errors.map((error: any) => error.message).join(', '));
-        }
-
-        const backendIds = new Set<string>(
-          data
-            .map((favorite: any) => favorite.recipeId)
-            .filter((recipeId: any): recipeId is string => Boolean(recipeId))
-        );
-
-        if (typeof window !== 'undefined' && window.localStorage) {
-          const localIds = getInitialFavoriteRecipeIds();
-
-          for (const recipeId of localIds) {
-            if (backendIds.has(recipeId)) continue;
-
-            const favoriteId = `${currentUserId}::${recipeId}`;
-            const result = await client.models.Favorite.create(
-              {
-                id: favoriteId,
-                userId: currentUserId,
-                recipeId,
-              },
-              { authMode: 'userPool' }
-            );
-
-            if (!result.errors?.length) {
-              backendIds.add(recipeId);
-            }
-          }
-
-          window.localStorage.removeItem(RECIPE_BUILDER_FAVORITES_KEY);
-        }
-
-        setFavoriteRecipeIds(backendIds);
-      } catch (error) {
-        console.error('Failed to load favorites:', error);
-      }
-    };
-
-    loadFavorites();
-  }, [currentUserId, isAuthenticated]);
-
-  useEffect(() => {
     let isCancelled = false;
+    const revision = ++favoriteRevisionRef.current;
+    favoritesReadyRef.current = false;
+    setFavoriteRecipeIds(new Set());
+    favoriteRecordIdsRef.current = new Map();
 
     const loadSaveCounts = async () => {
       try {
@@ -1700,7 +1686,9 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         >['errors'] = undefined;
 
         for (const authMode of authModes) {
-          const result = await client.models.Favorite.list({ authMode });
+          const result = await listAllModelPages<any>((nextToken) =>
+            client.models.Favorite.list({ authMode, nextToken })
+          );
           data = result.data;
           errors = result.errors;
 
@@ -1730,14 +1718,24 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         }
 
         const counts: Record<string, number> = {};
+        const ownRecords = new Map<string, string[]>();
         for (const favorite of data) {
           if (favorite.recipeId) {
             counts[favorite.recipeId] = (counts[favorite.recipeId] ?? 0) + 1;
+            if (isAuthenticated && favorite.userId === currentUserId) {
+              const ids = ownRecords.get(favorite.recipeId) || [];
+              ids.push(favorite.id);
+              ownRecords.set(favorite.recipeId, ids);
+            }
           }
         }
 
-        if (!isCancelled) {
+        if (!isCancelled && revision === favoriteRevisionRef.current) {
           setRecipeSaves(counts);
+          favoriteRecordIdsRef.current = ownRecords;
+          setFavoriteOwnerId(currentUserId);
+          setFavoriteRecipeIds(new Set(ownRecords.keys()));
+          favoritesReadyRef.current = true;
         }
       } catch (error) {
         console.error('Failed to load save counts:', error);
@@ -1748,28 +1746,19 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     return () => {
       isCancelled = true;
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, currentUserId, adminRevision]);
 
   useEffect(() => {
-    if (
-      typeof window === 'undefined' ||
-      !window.localStorage ||
-      (isAuthenticated && currentUserId)
-    ) {
-      return;
-    }
-    window.localStorage.setItem(
-      RECIPE_BUILDER_FAVORITES_KEY,
-      JSON.stringify([...favoriteRecipeIds])
-    );
-  }, [currentUserId, favoriteRecipeIds, isAuthenticated]);
+    const timeouts = deleteArmTimeoutsRef.current;
+    return () => {
+      Object.values(timeouts).forEach((timeoutId) => {
+        clearTimeout(timeoutId);
+      });
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
-      Object.values(deleteArmTimeoutsRef.current).forEach((timeoutId) => {
-        clearTimeout(timeoutId);
-      });
-
       if (imagePreviewUrl.startsWith('blob:')) {
         URL.revokeObjectURL(imagePreviewUrl);
       }
@@ -1777,11 +1766,15 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   }, [imagePreviewUrl]);
 
   useEffect(() => {
-    if (!draftHydrated || !isAuthenticated || !currentUserId) {
+    if (!draftHydrated || !isAuthenticated || !currentUserId || isPublishing) {
       return;
     }
 
     if (isRecipeDraftEmpty(draft) && !draftId && !draftImageDataUrl) {
+      return;
+    }
+    if (!draftId) {
+      setDraftId(crypto.randomUUID());
       return;
     }
 
@@ -1790,23 +1783,44 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     }
 
     draftAutosaveTimeoutRef.current = setTimeout(() => {
-      void (async () => {
-        const savedDraft = await saveRecipeDraft({
-          ownerId: currentUserId,
-          draft,
-          editingRecipeId,
-          imageDataUrl: draftImageDataUrl,
-          draftId,
-        });
+      draftSaveInFlightRef.current = draftSaveInFlightRef.current
+        .then(async () => {
+          const savedDraft = await saveRecipeDraft({
+            ownerId: currentUserId,
+            draft,
+            editingRecipeId,
+            imageDataUrl: draftImageDataUrl,
+            draftId,
+          });
 
-        if (savedDraft) {
-          setDraftId(savedDraft.id);
-          setDraftImageDataUrl(savedDraft.imageDataUrl);
-        } else if (draftId) {
-          setDraftId(null);
-          setDraftImageDataUrl(null);
-        }
-      })();
+          if (
+            draftIdentityRef.current.ownerId !== currentUserId ||
+            draftIdentityRef.current.draftId !== draftId
+          )
+            return;
+          if (savedDraft) {
+            setDraftId(savedDraft.id);
+            setDraftImageDataUrl(savedDraft.imageDataUrl);
+          } else if (draftId) {
+            setDraftId(null);
+            setDraftImageDataUrl(null);
+          }
+        })
+        .catch((error) => {
+          console.error('Failed to autosave recipe:', error);
+          if (
+            draftIdentityRef.current.ownerId !== currentUserId ||
+            draftIdentityRef.current.draftId !== draftId
+          )
+            return;
+          setPublishMessage(
+            getUserFacingErrorMessage(
+              error,
+              'Your unfinished recipe could not be saved on this device.'
+            )
+          );
+          setPublishMessageTone('error');
+        });
     }, 450);
 
     return () => {
@@ -1822,6 +1836,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     draftImageDataUrl,
     editingRecipeId,
     isAuthenticated,
+    isPublishing,
   ]);
 
   const updateDraft = <K extends keyof RecipeDraft>(
@@ -1964,7 +1979,6 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   }, [
     currentUserId,
     activeProfile,
-    creatorName,
     activeUsername,
     profileBio,
     avatarUrl,
@@ -2237,51 +2251,9 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
 
       const recipeData = recipeResult.data;
 
-      const recipeLinksResult = await client.models.RecipeIngredient.list({
-        filter: {
-          recipeId: {
-            eq: recipeId,
-          },
-        },
-        authMode: 'userPool',
-      });
-
-      if (recipeLinksResult.errors?.length) {
-        throw new Error(
-          recipeLinksResult.errors.map((error: any) => error.message).join(', ')
-        );
-      }
-
       const ingredientDrafts = (
-        await Promise.all(
-          recipeLinksResult.data.map(async (link: any, index: number) => {
-            if (!link.ingredientId) return null;
-
-            const ingredientResult = await client.models.Ingredient.get(
-              { id: link.ingredientId },
-              { authMode: 'userPool' }
-            );
-
-            if (
-              ingredientResult.errors?.length ||
-              !ingredientResult.data?.name
-            ) {
-              return null;
-            }
-
-            const quantity = parseRecipeQuantity(link.quantity);
-
-            return {
-              id: Date.now() + index,
-              name: ingredientResult.data.name,
-              amount: quantity.amount || '',
-              unit: quantity.unit || '',
-            };
-          })
-        )
-      ).filter((ingredient): ingredient is RecipeIngredientDraft =>
-        Boolean(ingredient)
-      );
+        await loadRecipeIngredients(client, recipeData, true)
+      ).map((ingredient, index) => ({ ...ingredient, id: index }));
 
       const instructions =
         (recipeData.instructions?.filter(Boolean) as string[]) ?? [];
@@ -2338,7 +2310,8 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   };
 
   const publishRecipe = async () => {
-    if (!isAuthenticated || !currentUserId || isPublishing) {
+    if (isPublishing) return;
+    if (!isAuthenticated || !currentUserId) {
       setPublishMessage('Sign in to publish recipes.');
       setPublishMessageTone('error');
       onRequestAuth?.();
@@ -2377,13 +2350,16 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     setPublishMessageTone('error');
 
     try {
-      const duplicateCheck = await client.models.Recipe.list({
-        filter: {
-          ownerId: { eq: currentUserId },
-          recipeFingerprint: { eq: recipeFingerprint },
-        },
-        authMode: 'userPool',
-      });
+      const duplicateCheck = await listAllModelPages<any>((nextToken) =>
+        client.models.Recipe.list({
+          filter: {
+            ownerId: { eq: currentUserId },
+            recipeFingerprint: { eq: recipeFingerprint },
+          },
+          authMode: 'userPool',
+          nextToken,
+        })
+      );
 
       if (duplicateCheck.errors?.length) {
         throw new Error(
@@ -2403,13 +2379,16 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         return;
       }
 
-      const nameDuplicateCheck = await client.models.Recipe.list({
-        filter: {
-          ownerId: { eq: currentUserId },
-          recipeNameKey: { eq: recipeNameKey },
-        },
-        authMode: 'userPool',
-      });
+      const nameDuplicateCheck = await listAllModelPages<any>((nextToken) =>
+        client.models.Recipe.list({
+          filter: {
+            ownerId: { eq: currentUserId },
+            recipeNameKey: { eq: recipeNameKey },
+          },
+          authMode: 'userPool',
+          nextToken,
+        })
+      );
 
       if (nameDuplicateCheck.errors?.length) {
         throw new Error(
@@ -2441,13 +2420,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
           reader.readAsDataURL(selectedImageFile);
         });
       } else if (selectedImageFile) {
-        imageUrl = getRecipeImagePath(selectedImageFile);
-
+        const imageFile = selectedImageFile;
         const uploadTask = doUploadData({
-          path: imageUrl,
-          data: selectedImageFile,
+          path: ({ identityId }) => getRecipeImagePath(imageFile, identityId!),
+          data: imageFile,
           options: {
-            accessLevel: 'protected',
             contentType: selectedImageFile.type || 'image/jpeg',
           } as typeof import('aws-amplify/storage').uploadData extends (
             input: infer T
@@ -2458,7 +2435,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             : never,
         });
 
-        await uploadTask.result;
+        imageUrl = (await uploadTask.result).path;
       }
 
       let recipeId = editingRecipeId;
@@ -2469,8 +2446,15 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             id: editingRecipeId,
             name: draft.name.trim(),
             description: draft.description.trim(),
-            notes: draft.notes?.trim() || undefined,
+            notes: draft.notes?.trim() || null,
             createdBy: creatorName,
+            ingredients: JSON.stringify(
+              cleanedIngredients.map(({ name, amount, unit }) => ({
+                name: name.trim(),
+                amount: amount.trim(),
+                unit: unit.trim(),
+              }))
+            ),
             instructions: draft.instructions
               .map((instruction) => instruction.trim())
               .filter(Boolean),
@@ -2495,43 +2479,6 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
               .join(', ') || 'Recipe could not be updated.'
           );
         }
-
-        const existingLinksResult = await client.models.RecipeIngredient.list({
-          filter: {
-            recipeId: {
-              eq: editingRecipeId,
-            },
-          },
-          authMode: 'userPool',
-        });
-
-        if (existingLinksResult.errors?.length) {
-          throw new Error(
-            existingLinksResult.errors
-              .map((error: any) => error.message)
-              .join(', ')
-          );
-        }
-
-        await Promise.all(
-          existingLinksResult.data.map(async (link: any) => {
-            if (!link.id) return;
-
-            const deleteLinkResult =
-              await client.models.RecipeIngredient.delete(
-                { id: link.id },
-                { authMode: 'userPool' }
-              );
-
-            if (deleteLinkResult.errors?.length) {
-              throw new Error(
-                deleteLinkResult.errors
-                  .map((error: any) => error.message)
-                  .join(', ')
-              );
-            }
-          })
-        );
       } else {
         const recipeResult = await client.models.Recipe.create(
           {
@@ -2540,6 +2487,13 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             description: draft.description.trim(),
             notes: draft.notes?.trim() || undefined,
             createdBy: creatorName,
+            ingredients: JSON.stringify(
+              cleanedIngredients.map(({ name, amount, unit }) => ({
+                name: name.trim(),
+                amount: amount.trim(),
+                unit: unit.trim(),
+              }))
+            ),
             instructions: draft.instructions
               .map((instruction) => instruction.trim())
               .filter(Boolean),
@@ -2573,47 +2527,6 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         throw new Error('Recipe id is missing.');
       }
 
-      await Promise.all(
-        cleanedIngredients.map(async (ingredient) => {
-          const ingredientResult = await client.models.Ingredient.create(
-            {
-              name: ingredient.name.trim(),
-            },
-            {
-              authMode: 'userPool',
-            }
-          );
-
-          if (ingredientResult.errors?.length || !ingredientResult.data?.id) {
-            throw new Error(
-              ingredientResult.errors
-                ?.map((error: any) => error.message)
-                .join(', ') || 'Ingredient could not be created.'
-            );
-          }
-
-          const linkResult = await client.models.RecipeIngredient.create(
-            {
-              recipeId,
-              ingredientId: ingredientResult.data.id,
-              quantity: JSON.stringify({
-                amount: ingredient.amount.trim(),
-                unit: ingredient.unit.trim(),
-              }),
-            },
-            {
-              authMode: 'userPool',
-            }
-          );
-
-          if (linkResult.errors?.length) {
-            throw new Error(
-              linkResult.errors.map((error: any) => error.message).join(', ')
-            );
-          }
-        })
-      );
-
       const existingRecipe = feedRecipes.find(
         (recipe) => recipe.id === recipeId
       );
@@ -2622,7 +2535,10 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         ownerId: currentUserId,
         name: draft.name.trim(),
         author: creatorName,
+        authorHandle: activeUsername,
+        authorAvatar: effectiveAvatar || undefined,
         description: draft.description.trim() || 'No description yet.',
+        notes: draft.notes?.trim() || '',
         image: await getRecipeImageSource(imageUrl),
         time: draft.prepTime.trim() || 'Prep time open',
         rating: existingRecipe?.rating || 'New',
@@ -2672,6 +2588,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
       setPublishMessageTone('success');
       setSelectedImageFile(null);
       setEditingRecipeId(null);
+      await draftSaveInFlightRef.current;
       setDraft(EMPTY_RECIPE_DRAFT);
       setDraftImageDataUrl(null);
       if (draftId) {
@@ -2716,15 +2633,19 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   };
 
   const toggleFavoriteRecipe = async (recipeId: string) => {
-    if (pendingFavoriteRecipeIds.has(recipeId)) return;
+    const writeKey = `${currentUserId}:${recipeId}`;
+    if (favoriteWritesRef.current.has(writeKey)) return;
 
     if (!isAuthenticated || !currentUserId) {
       onRequestAuth?.();
       return;
     }
+    if (!favoritesReadyRef.current) return;
 
     const isFavorited = favoriteRecipeIds.has(recipeId);
     const favoriteId = `${currentUserId}::${recipeId}`;
+    const revision = favoriteRevisionRef.current;
+    favoriteWritesRef.current.add(writeKey);
 
     setPendingFavoriteRecipeIds((previous) => {
       const next = new Set(previous);
@@ -2744,20 +2665,30 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
 
     try {
       if (isFavorited) {
-        const result = await client.models.Favorite.delete(
-          { id: favoriteId },
-          { authMode: 'userPool' }
-        );
-
-        if (result.errors?.length) {
-          throw new Error(
-            result.errors.map((error: any) => error.message).join(', ')
+        const recordIds = favoriteRecordIdsRef.current.get(recipeId) || [
+          favoriteId,
+        ];
+        for (const id of recordIds) {
+          requireModelResult(
+            await client.models.Favorite.delete(
+              { id },
+              { authMode: 'userPool' }
+            )
           );
         }
+        if (
+          revision !== favoriteRevisionRef.current ||
+          currentUserIdRef.current !== currentUserId
+        )
+          return;
+        favoriteRecordIdsRef.current.delete(recipeId);
 
         setRecipeSaves((previous) => {
           const next = { ...previous };
-          next[recipeId] = Math.max(0, (next[recipeId] ?? 0) - 1);
+          next[recipeId] = Math.max(
+            0,
+            (next[recipeId] ?? 0) - recordIds.length
+          );
           return next;
         });
       } else {
@@ -2775,6 +2706,14 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             result.errors.map((error: any) => error.message).join(', ')
           );
         }
+        if (
+          revision !== favoriteRevisionRef.current ||
+          currentUserIdRef.current !== currentUserId
+        )
+          return;
+        favoriteRecordIdsRef.current.set(recipeId, [
+          result.data?.id || favoriteId,
+        ]);
 
         setRecipeSaves((previous) => {
           const next = { ...previous };
@@ -2784,6 +2723,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
       }
     } catch (error) {
       console.error('Failed to update favorite:', error);
+      if (
+        revision !== favoriteRevisionRef.current ||
+        currentUserIdRef.current !== currentUserId
+      )
+        return;
       setFavoriteRecipeIds((previous) => {
         const next = new Set(previous);
         if (isFavorited) {
@@ -2794,6 +2738,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         return next;
       });
     } finally {
+      favoriteWritesRef.current.delete(writeKey);
       setPendingFavoriteRecipeIds((previous) => {
         const next = new Set(previous);
         next.delete(recipeId);
@@ -2803,8 +2748,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   };
 
   const expandRecipe = async (recipe: FeedRecipe) => {
+    const requestId = ++detailRequestRef.current;
+    justClosedRecipeIdRef.current = null;
     setExpandedRecipeId(recipe.id);
     setExpandedRecipeMessage('');
+    setPostingComment(false);
 
     const currentUrl = window.location.pathname + window.location.search;
     if (getRecipeIdFromPath(currentUrl) !== recipe.id) {
@@ -2827,66 +2775,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     setLoadingExpandedRecipeId(recipe.id);
 
     try {
-      const authModes: Array<'userPool' | 'identityPool'> = isAuthenticated
-        ? ['userPool', 'identityPool']
-        : ['identityPool'];
+      const ingredientRows = (
+        await loadRecipeIngredients(client, recipe, isAuthenticated)
+      ).map(formatRecipeIngredient);
 
-      let data: Array<any> = [];
-      let errors: Array<{ message: string }> | undefined;
-
-      for (const authMode of authModes) {
-        const result = await client.models.RecipeIngredient.list({
-          filter: {
-            recipeId: { eq: recipe.id },
-          },
-          authMode,
-        });
-
-        data = result.data;
-        errors = result.errors;
-
-        if (!errors?.length) break;
-
-        const isNotAuthorized = errors.some((error) =>
-          error.message.toLowerCase().includes('not authorized')
-        );
-
-        if (!isNotAuthorized || authMode === authModes[authModes.length - 1]) {
-          break;
-        }
-      }
-
-      if (errors?.length) {
-        throw new Error(errors.map((error: any) => error.message).join(', '));
-      }
-
-      const ingredientRows = await Promise.all(
-        data.map(async (link: any) => {
-          if (!link.ingredientId) return null;
-
-          const ingredientResult = await client.models.Ingredient.get(
-            { id: link.ingredientId },
-            { authMode: isAuthenticated ? 'userPool' : 'identityPool' }
-          );
-
-          if (ingredientResult.errors?.length || !ingredientResult.data?.name) {
-            return null;
-          }
-
-          const quantity = parseRecipeQuantity(link.quantity);
-          const parts = [
-            quantity.amount || '',
-            quantity.unit || '',
-            ingredientResult.data.name,
-          ]
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-
-          return parts || ingredientResult.data.name;
-        })
-      );
-
+      if (requestId !== detailRequestRef.current) return;
       setExpandedRecipeIngredients((previous) => ({
         ...previous,
         [recipe.id]: ingredientRows.filter((item): item is string =>
@@ -2895,17 +2788,16 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
       }));
     } catch (error) {
       console.error('Failed to load recipe details:', error);
+      if (requestId !== detailRequestRef.current) return;
       setExpandedRecipeMessage('Recipe details are unavailable right now.');
-      setExpandedRecipeIngredients((previous) => ({
-        ...previous,
-        [recipe.id]: [],
-      }));
     } finally {
-      setLoadingExpandedRecipeId((current) =>
-        current === recipe.id ? null : current
-      );
+      if (requestId === detailRequestRef.current)
+        setLoadingExpandedRecipeId((current) =>
+          current === recipe.id ? null : current
+        );
     }
   };
+  expandRecipeRef.current = expandRecipe;
 
   const collapseExpandedRecipe = () => {
     dismissExpandedRecipe();
@@ -2923,12 +2815,19 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
 
   const fetchComments = async (recipeId: string) => {
     if (!isAuthenticated || !client) return;
+    const requestId = ++commentsRequestRef.current;
+    setCommentError('');
     setLoadingComments(true);
     try {
-      const result = await client.models.Comment.list({
-        filter: { recipeId: { eq: recipeId } },
-        authMode: 'userPool',
-      });
+      const result = await listAllModelPages<any>((nextToken) =>
+        client.models.Comment.list({
+          filter: { recipeId: { eq: recipeId } },
+          authMode: 'userPool',
+          nextToken,
+        })
+      );
+      requireModelResult(result);
+      if (requestId !== commentsRequestRef.current) return;
       if (result.data) {
         setComments((prev) => ({
           ...prev,
@@ -2947,10 +2846,17 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
             .sort((a: any, b: any) => b.createdAt.localeCompare(a.createdAt)),
         }));
       }
-    } catch {
-      // ignore
+    } catch (error) {
+      console.error('Failed to load comments:', error);
+      if (requestId === commentsRequestRef.current)
+        setCommentError(
+          getUserFacingErrorMessage(
+            error,
+            'Comments could not be loaded. Please reopen the recipe to try again.'
+          )
+        );
     } finally {
-      setLoadingComments(false);
+      if (requestId === commentsRequestRef.current) setLoadingComments(false);
     }
   };
 
@@ -2960,13 +2866,13 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
   ) => {
     if (!isAuthenticated || !client || !commentInput.trim() || !currentUserId)
       return;
+    const key = `add:${recipeId}`;
+    if (commentWritesRef.current.has(key)) return;
+    commentWritesRef.current.add(key);
+    const requestId = commentsRequestRef.current;
     const content = commentInput.trim();
-    setCommentInput('');
-    setReplyingTo(null);
-    setReplyingToAuthor('');
-    setShowMentions(false);
-    setMentionQuery('');
-    setMentionCursor(0);
+    setPostingComment(true);
+    setCommentError('');
     try {
       const result = await client.models.Comment.create(
         {
@@ -2978,6 +2884,8 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         },
         { authMode: 'userPool' }
       );
+      requireModelResult(result);
+      if (requestId !== commentsRequestRef.current) return;
       if (result.data?.id) {
         const newComment = {
           id: result.data.id,
@@ -2996,9 +2904,25 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
           ...prev,
           [recipeId]: (prev[recipeId] || COMMENTS_PER_PAGE) + 1,
         }));
+        setCommentInput('');
+        setReplyingTo(null);
+        setReplyingToAuthor('');
+        setShowMentions(false);
+        setMentionQuery('');
+        setMentionCursor(0);
       }
-    } catch {
-      setCommentInput(content);
+    } catch (error) {
+      console.error('Failed to post comment:', error);
+      if (requestId === commentsRequestRef.current)
+        setCommentError(
+          getUserFacingErrorMessage(
+            error,
+            'Your comment could not be posted. Please try again.'
+          )
+        );
+    } finally {
+      commentWritesRef.current.delete(key);
+      if (requestId === commentsRequestRef.current) setPostingComment(false);
     }
   };
 
@@ -3008,6 +2932,11 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
     newContent: string
   ) => {
     if (!client || !newContent.trim()) return;
+    const key = `comment:${commentId}`;
+    if (commentWritesRef.current.has(key)) return;
+    commentWritesRef.current.add(key);
+    const requestId = commentsRequestRef.current;
+    setCommentError('');
     try {
       const result = await client.models.Comment.update(
         {
@@ -3016,6 +2945,8 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         },
         { authMode: 'userPool' }
       );
+      requireModelResult(result);
+      if (requestId !== commentsRequestRef.current) return;
       if (result.data) {
         setComments((prev) => ({
           ...prev,
@@ -3031,24 +2962,50 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
         }));
         setEditingCommentId(null);
       }
-    } catch {
-      // ignore
+    } catch (error) {
+      console.error('Failed to update comment:', error);
+      if (requestId !== commentsRequestRef.current) return;
+      setCommentError(
+        getUserFacingErrorMessage(
+          error,
+          'Your comment could not be saved. Please try again.'
+        )
+      );
+    } finally {
+      commentWritesRef.current.delete(key);
     }
   };
 
   const deleteComment = async (commentId: string, recipeId: string) => {
     if (!client) return;
+    const key = `comment:${commentId}`;
+    if (commentWritesRef.current.has(key)) return;
+    commentWritesRef.current.add(key);
+    const requestId = commentsRequestRef.current;
+    setCommentError('');
     try {
-      await client.models.Comment.delete(
-        { id: commentId },
-        { authMode: 'userPool' }
+      requireModelResult(
+        await client.models.Comment.delete(
+          { id: commentId },
+          { authMode: 'userPool' }
+        )
       );
+      if (requestId !== commentsRequestRef.current) return;
       setComments((prev) => ({
         ...prev,
         [recipeId]: (prev[recipeId] || []).filter((c) => c.id !== commentId),
       }));
-    } catch {
-      // ignore
+    } catch (error) {
+      console.error('Failed to delete comment:', error);
+      if (requestId !== commentsRequestRef.current) return;
+      setCommentError(
+        getUserFacingErrorMessage(
+          error,
+          'Your comment could not be deleted. Please try again.'
+        )
+      );
+    } finally {
+      commentWritesRef.current.delete(key);
     }
   };
 
@@ -3475,6 +3432,14 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
 
           {isAuthenticated ? (
             <>
+              {commentError && (
+                <p
+                  role="alert"
+                  className="mt-3 text-sm text-[var(--theme-error)]"
+                >
+                  {commentError}
+                </p>
+              )}
               {loadingComments ? (
                 <p className="text-sm text-[var(--theme-text-muted)] mb-4">
                   Loading comments...
@@ -3558,6 +3523,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                     }
                     ref={commentInputRef}
                     value={commentInput}
+                    disabled={postingComment}
                     onChange={(e) => handleCommentInput(e.target.value)}
                     onKeyDown={handleCommentKeyDown}
                     placeholder={
@@ -3571,7 +3537,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                     onClick={() =>
                       void addComment(expandedRecipe.id, replyingTo)
                     }
-                    disabled={!commentInput.trim()}
+                    disabled={postingComment || !commentInput.trim()}
                     className="ak-button-primary rounded-xl px-5 py-3 text-sm font-semibold disabled:opacity-40"
                   >
                     {replyingTo ? 'Reply' : 'Post'}
@@ -4688,7 +4654,6 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
               favoriteRecipeIds={favoriteRecipeIds}
               pendingFavoriteRecipeIds={pendingFavoriteRecipeIds}
               onToggleFavorite={toggleFavoriteRecipe}
-              onSelectPreset={handleSelectAvatarPreset}
               onNewRecipe={startCreateRecipe}
               onOpenRecipe={(recipeId: string | number) => {
                 const recipe = feedRecipes.find(
@@ -4699,46 +4664,7 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
               onRecipeOptions={(recipeId: string | number) => {
                 void startEditRecipe(String(recipeId), currentUserId || '');
               }}
-              onProfileUpdated={({ handle, bio }) => {
-                // optimistic update of profile in-memory and persist
-                const uid = currentUserId || 'current';
-                const profiles = loadUserProfiles();
-                const existingProfile = profiles[uid];
-                const updated = upsertUserProfile(profiles, {
-                  userId: uid,
-                  displayName: existingProfile?.displayName || handle || uid,
-                  username: handle,
-                  bio,
-                });
-                saveUserProfiles(updated);
-                void syncUserProfilesToBackend(
-                  updated,
-                  client,
-                  uid === 'current' ? null : uid
-                );
-                void syncProfileToCognito({ bio });
-                // refresh the backend-derived profile map so author attribution
-                // and public routing reflect the change immediately
-                const refreshed = updated[uid];
-                if (refreshed) {
-                  setBackendProfilesByUserId((previous) => ({
-                    ...previous,
-                    [String(refreshed.userId)]: refreshed,
-                  }));
-                  setBackendProfilesByUsername((previous) => ({
-                    ...previous,
-                    [sanitizeUsername(refreshed.username)]: refreshed,
-                  }));
-                }
-
-                // update local UI pieces
-                setProfileData(updated[uid]);
-                if (handle && handle !== activeUsername) {
-                  navigate(getProfileRoutePath(handle), { replace: true });
-                }
-                // update profileViewUser via state dependencies by touching profileData
-                onProfileSaved?.();
-              }}
+              onProfileUpdated={saveProfileChanges}
             />
           )}
         </section>
@@ -4775,7 +4701,18 @@ const RecipeBuilder: React.FC<RecipeBuilderProps> = ({
                     <button
                       onClick={() => {
                         if (draftId && currentUserId) {
-                          void deleteRecipeDraft(currentUserId, draftId);
+                          if (draftAutosaveTimeoutRef.current)
+                            clearTimeout(draftAutosaveTimeoutRef.current);
+                          void draftSaveInFlightRef.current
+                            .then(() =>
+                              deleteRecipeDraft(currentUserId, draftId)
+                            )
+                            .catch((error) =>
+                              console.error(
+                                'Failed to discard unfinished recipe:',
+                                error
+                              )
+                            );
                         }
                         setDraft(EMPTY_RECIPE_DRAFT);
                         setDraftId(null);

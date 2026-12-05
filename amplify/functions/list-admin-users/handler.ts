@@ -1,4 +1,8 @@
-import AWS from 'aws-sdk';
+import {
+  CognitoIdentityProviderClient,
+  ListUsersCommand,
+  type AttributeType,
+} from '@aws-sdk/client-cognito-identity-provider';
 
 type AppSyncEvent = {
   identity?: {
@@ -16,14 +20,16 @@ type AdminUser = {
   createdAt?: string;
 };
 
-const cognito = new AWS.CognitoIdentityServiceProvider();
+const cognito = new CognitoIdentityProviderClient({});
 
-const getAttribute = (attributes: AWS.CognitoIdentityServiceProvider.AttributeType[] | undefined, name: string) =>
+const getAttribute = (attributes: AttributeType[] | undefined, name: string) =>
   attributes?.find((attribute) => attribute.Name === name)?.Value;
 
 const isAdmin = (event: AppSyncEvent) => {
   const groups = event.identity?.claims?.['cognito:groups'];
-  return Array.isArray(groups) ? groups.includes('Admins') : groups === 'Admins';
+  return Array.isArray(groups)
+    ? groups.includes('Admins')
+    : groups === 'Admins';
 };
 
 const getUserPoolId = (event: AppSyncEvent) => {
@@ -49,11 +55,13 @@ export const handler = async (event: AppSyncEvent): Promise<AdminUser[]> => {
   let paginationToken: string | undefined;
 
   do {
-    const result = await cognito.listUsers({
-      UserPoolId: getUserPoolId(event),
-      Limit: 60,
-      PaginationToken: paginationToken,
-    }).promise();
+    const result = await cognito.send(
+      new ListUsersCommand({
+        UserPoolId: getUserPoolId(event),
+        Limit: 60,
+        PaginationToken: paginationToken,
+      })
+    );
 
     for (const user of result.Users ?? []) {
       const email = getAttribute(user.Attributes, 'email');

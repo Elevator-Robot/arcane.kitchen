@@ -28,6 +28,10 @@ jobs:
             command: node --test scripts/resolve-ampx-entry.test.cjs scripts/migrate-aws-account.test.cjs
           - check: Build
             command: npm run build
+          - check: Backend types
+            command: npm run check:backend
+          - check: Production dependency audit
+            command: npm audit --omit=dev
 
     steps:
       - name: Check out the PR

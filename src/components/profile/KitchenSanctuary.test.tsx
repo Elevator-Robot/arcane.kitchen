@@ -426,9 +426,45 @@ describe('kitchen sanctuary profiles', () => {
     await interaction.click(
       screen.getByRole('button', { name: 'Save changes' })
     );
-    expect(portrait).toHaveBeenCalledWith('juniper.webp');
-    expect(update).toHaveBeenCalledWith({ handle: 'new_cook' });
+    expect(portrait).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({
+      handle: 'new_cook',
+      avatar: 'juniper.webp',
+    });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('keeps a failed bio save open without caching an unsaved note', async () => {
+    const interaction = userEvent.setup();
+    const save = vi
+      .fn()
+      .mockRejectedValue(new Error('private backend failure'));
+    render(
+      <UserProfileView
+        user={user}
+        publishedRecipes={recipes}
+        onProfileUpdated={save}
+      />
+    );
+    await interaction.click(
+      screen.getByRole('button', { name: 'A note from the chef' })
+    );
+    await interaction.click(screen.getByRole('button', { name: 'edit bio' }));
+    await interaction.clear(screen.getByRole('textbox', { name: 'bio' }));
+    await interaction.type(
+      screen.getByRole('textbox', { name: 'bio' }),
+      'Unsaved kitchen lore'
+    );
+    await interaction.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).not.toHaveTextContent(
+      'private backend failure'
+    );
+    expect(screen.getByRole('textbox', { name: 'bio' })).toHaveValue(
+      'Unsaved kitchen lore'
+    );
+    expect(
+      localStorage.getItem('arcaneKitchen.userProfiles') || ''
+    ).not.toContain('Unsaved kitchen lore');
   });
 
   it('discards canceled edits and keeps failed saves available to retry', async () => {
