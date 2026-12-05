@@ -123,7 +123,7 @@ const sortDrafts = (drafts: RecipeDraftRecord[]) =>
   [...drafts].sort((left, right) => right.updatedAt - left.updatedAt);
 
 const readLocalStorageDrafts = (): RecipeDraftRecord[] => {
-  if (typeof window === 'undefined' || !window.localStorage) return [];
+  if (typeof window === 'undefined') return [];
 
   try {
     const saved = window.localStorage.getItem(LOCAL_STORAGE_DRAFTS_KEY);
@@ -132,20 +132,26 @@ const readLocalStorageDrafts = (): RecipeDraftRecord[] => {
     const parsed = JSON.parse(saved);
     if (!Array.isArray(parsed)) return [];
 
-    return parsed.filter(isRecipeDraftRecordLike).map(normalizeStoredRecord);
+    return parsed.filter(isRecipeDraftRecordLike).flatMap((value) => {
+      try {
+        return [normalizeStoredRecord(value)];
+      } catch {
+        return [];
+      }
+    });
   } catch {
     return [];
   }
 };
 
 const writeLocalStorageDrafts = (drafts: RecipeDraftRecord[]) => {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (typeof window === 'undefined') return;
 
   window.localStorage.setItem(LOCAL_STORAGE_DRAFTS_KEY, JSON.stringify(drafts));
 };
 
 const readLegacyLocalStorageDraft = (): LegacyStoredDraft | null => {
-  if (typeof window === 'undefined' || !window.localStorage) return null;
+  if (typeof window === 'undefined') return null;
 
   try {
     const saved = window.localStorage.getItem(LEGACY_SINGLE_DRAFT_KEY);
@@ -183,16 +189,42 @@ const isRecipeDraftRecordLike = (
 
 const normalizeStoredRecord = (
   value: Partial<RecipeDraftRecord>
-): RecipeDraftRecord =>
-  toDraftRecord({
+): RecipeDraftRecord => {
+  if (!value.draft || typeof value.draft !== 'object')
+    throw new Error('Invalid stored recipe.');
+  const source = value.draft;
+  const strings = (value: unknown) =>
+    Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string')
+      : [];
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  const draft: RecipeDraft = {
+    name: text(source.name),
+    description: text(source.description),
+    notes: text(source.notes),
+    prepTime: text(source.prepTime),
+    imageUrl: text(source.imageUrl),
+    tags: strings(source.tags),
+    instructions: strings(source.instructions),
+    utensils: strings(source.utensils),
+    ingredients: Array.isArray(source.ingredients)
+      ? source.ingredients
+          .filter((row) => row && typeof row === 'object')
+          .map((row, index) => ({
+            id: index,
+            name: text(row.name),
+            amount: text(row.amount),
+            unit: text(row.unit),
+          }))
+      : [],
+  };
+  return toDraftRecord({
     id: typeof value.id === 'string' && value.id ? value.id : generateDraftId(),
     ownerId:
       typeof value.ownerId === 'string' && value.ownerId
         ? value.ownerId
         : 'legacy-local-owner',
-    draft: value.draft
-      ? cloneDraft(value.draft)
-      : cloneDraft(EMPTY_RECIPE_DRAFT),
+    draft,
     editingRecipeId:
       typeof value.editingRecipeId === 'string' ? value.editingRecipeId : null,
     imageDataUrl:
@@ -200,6 +232,7 @@ const normalizeStoredRecord = (
     updatedAt:
       typeof value.updatedAt === 'number' ? value.updatedAt : Date.now(),
   });
+};
 
 const openDraftDatabase = (): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
@@ -213,7 +246,10 @@ const openDraftDatabase = (): Promise<IDBDatabase> =>
       }
     };
 
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      request.result.onversionchange = () => request.result.close();
+      resolve(request.result);
+    };
     request.onerror = () => reject(request.error);
   });
 
@@ -222,15 +258,19 @@ const readLegacyDraftImage = async (): Promise<string | null> => {
 
   try {
     const db = await openDraftDatabase();
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(LEGACY_IMAGE_STORE_NAME, 'readonly');
-      const request = tx
-        .objectStore(LEGACY_IMAGE_STORE_NAME)
-        .get(LEGACY_IMAGE_KEY);
-      request.onsuccess = () =>
-        resolve((request.result as string | null) || null);
-      request.onerror = () => reject(request.error);
-    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(LEGACY_IMAGE_STORE_NAME, 'readonly');
+        const request = tx
+          .objectStore(LEGACY_IMAGE_STORE_NAME)
+          .get(LEGACY_IMAGE_KEY);
+        request.onsuccess = () =>
+          resolve((request.result as string | null) || null);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
   } catch {
     return null;
   }
@@ -241,14 +281,19 @@ const removeLegacyDraftImage = async () => {
 
   try {
     const db = await openDraftDatabase();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(LEGACY_IMAGE_STORE_NAME, 'readwrite');
-      const request = tx
-        .objectStore(LEGACY_IMAGE_STORE_NAME)
-        .delete(LEGACY_IMAGE_KEY);
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
-    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(LEGACY_IMAGE_STORE_NAME, 'readwrite');
+        const request = tx
+          .objectStore(LEGACY_IMAGE_STORE_NAME)
+          .delete(LEGACY_IMAGE_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
   } catch {
     /* ignore */
   }
@@ -257,44 +302,71 @@ const removeLegacyDraftImage = async () => {
 const readIndexedDbDrafts = async (): Promise<RecipeDraftRecord[]> => {
   const db = await openDraftDatabase();
 
-  return await new Promise((resolve, reject) => {
-    const tx = db.transaction(DRAFTS_STORE_NAME, 'readonly');
-    const request = tx.objectStore(DRAFTS_STORE_NAME).getAll();
-    request.onsuccess = () => {
-      const records = Array.isArray(request.result)
-        ? request.result
-            .filter(isRecipeDraftRecordLike)
-            .map(normalizeStoredRecord)
-        : [];
-      resolve(records);
-    };
-    request.onerror = () => reject(request.error);
-  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(DRAFTS_STORE_NAME, 'readonly');
+      const request = tx.objectStore(DRAFTS_STORE_NAME).getAll();
+      request.onsuccess = () => {
+        const records = Array.isArray(request.result)
+          ? request.result.filter(isRecipeDraftRecordLike).flatMap((value) => {
+              try {
+                return [normalizeStoredRecord(value)];
+              } catch {
+                return [];
+              }
+            })
+          : [];
+        resolve(records);
+      };
+      request.onerror = () => reject(request.error);
+    });
+  } finally {
+    db.close();
+  }
 };
 
-const writeIndexedDbDrafts = async (
-  drafts: RecipeDraftRecord[]
+const mutateIndexedDbDraft = async (
+  ownerId: string,
+  draftId: string,
+  record?: RecipeDraftRecord
 ): Promise<void> => {
   const db = await openDraftDatabase();
 
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(DRAFTS_STORE_NAME, 'readwrite');
-    const store = tx.objectStore(DRAFTS_STORE_NAME);
-    store.clear();
-    drafts.forEach((draft) => {
-      store.put(draft);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(DRAFTS_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(DRAFTS_STORE_NAME);
+      const request = store.get(draftId);
+      request.onsuccess = () => {
+        if (request.result && request.result.ownerId !== ownerId) {
+          tx.abort();
+          return;
+        }
+        if (record) store.put(record);
+        else store.delete(draftId);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
     });
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
-  });
+  } finally {
+    db.close();
+  }
 };
 
 const readAllStoredDrafts = async (): Promise<RecipeDraftRecord[]> => {
   if (hasIndexedDb()) {
     try {
       const drafts = await readIndexedDbDrafts();
-      return sortDrafts(drafts);
+      const merged = new Map(
+        readLocalStorageDrafts().map((record) => [record.id, record])
+      );
+      for (const record of drafts) {
+        const fallback = merged.get(record.id);
+        if (!fallback || record.updatedAt >= fallback.updatedAt)
+          merged.set(record.id, record);
+      }
+      return sortDrafts([...merged.values()]);
     } catch {
       /* fall through to localStorage */
     }
@@ -335,6 +407,14 @@ const saveLocalStorageDraft = async (
   draftRecord: RecipeDraftRecord
 ): Promise<RecipeDraftRecord> => {
   const drafts = readLocalStorageDrafts();
+  if (
+    drafts.some(
+      (existing) =>
+        existing.id === draftRecord.id &&
+        existing.ownerId !== draftRecord.ownerId
+    )
+  )
+    throw new Error('This unfinished recipe belongs to another cook.');
   const nextDrafts = sortDrafts([
     draftRecord,
     ...drafts.filter((existing) => existing.id !== draftRecord.id),
@@ -346,12 +426,7 @@ const saveLocalStorageDraft = async (
 const saveIndexedDbDraft = async (
   draftRecord: RecipeDraftRecord
 ): Promise<RecipeDraftRecord> => {
-  const drafts = await readIndexedDbDrafts();
-  const nextDrafts = sortDrafts([
-    draftRecord,
-    ...drafts.filter((existing) => existing.id !== draftRecord.id),
-  ]);
-  await writeIndexedDbDrafts(nextDrafts);
+  await mutateIndexedDbDraft(draftRecord.ownerId, draftRecord.id, draftRecord);
   return draftRecord;
 };
 
@@ -436,11 +511,7 @@ export const deleteRecipeDraft = async (
 
   if (hasIndexedDb()) {
     try {
-      const drafts = await readIndexedDbDrafts();
-      const nextDrafts = drafts.filter(
-        (draft) => draft.ownerId !== ownerId || draft.id !== draftId
-      );
-      await writeIndexedDbDrafts(nextDrafts);
+      await mutateIndexedDbDraft(ownerId, draftId);
     } catch {
       /* ignore */
     }

@@ -1,13 +1,17 @@
 import { defineBackend } from '@aws-amplify/backend';
 import { auth } from './auth/resource';
-import { data } from './data/resource';
+import { data, listAdminUsers } from './data/resource';
 import { storage } from './storage/resource';
 import { adminActions } from './functions/admin-actions/resource';
-import { Aspects, Aws, CfnResource, Tags, CfnOutput } from 'aws-cdk-lib';
+import { Aspects, CfnResource, Tags, CfnOutput } from 'aws-cdk-lib';
 import { Effect, PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { Function as LambdaFunction } from 'aws-cdk-lib/aws-lambda';
 import type { IConstruct } from 'constructs';
-import { Distribution, ViewerProtocolPolicy, PriceClass } from 'aws-cdk-lib/aws-cloudfront';
+import {
+  Distribution,
+  ViewerProtocolPolicy,
+  PriceClass,
+} from 'aws-cdk-lib/aws-cloudfront';
 import { S3Origin } from 'aws-cdk-lib/aws-cloudfront-origins';
 
 const backend = defineBackend({
@@ -15,16 +19,30 @@ const backend = defineBackend({
   data,
   storage,
   adminActions,
+  listAdminUsers,
 });
 
-backend.adminActions.resources.lambda.addToRolePolicy(new PolicyStatement({
-  effect: Effect.ALLOW,
-  actions: ['cognito-idp:AdminDisableUser', 'cognito-idp:AdminEnableUser', 'cognito-idp:ListUsers'],
-  resources: [`arn:aws:cognito-idp:${Aws.REGION}:${Aws.ACCOUNT_ID}:userpool/*`],
-}));
- (backend.adminActions.resources.lambda as LambdaFunction).addEnvironment(
+backend.adminActions.resources.lambda.addToRolePolicy(
+  new PolicyStatement({
+    effect: Effect.ALLOW,
+    actions: [
+      'cognito-idp:AdminDisableUser',
+      'cognito-idp:AdminEnableUser',
+      'cognito-idp:ListUsers',
+    ],
+    resources: [backend.auth.resources.userPool.userPoolArn],
+  })
+);
+backend.listAdminUsers.resources.lambda.addToRolePolicy(
+  new PolicyStatement({
+    effect: Effect.ALLOW,
+    actions: ['cognito-idp:ListUsers'],
+    resources: [backend.auth.resources.userPool.userPoolArn],
+  })
+);
+(backend.adminActions.resources.lambda as LambdaFunction).addEnvironment(
   'DATA_GRAPHQL_ENDPOINT',
-  backend.data.resources.cfnResources.cfnGraphqlApi.attrGraphQlUrl,
+  backend.data.resources.cfnResources.cfnGraphqlApi.attrGraphQlUrl
 );
 
 const cdn = new Distribution(backend.storage.stack, 'RecipeImagesCDN', {
@@ -82,7 +100,9 @@ Aspects.of(backend.auth.stack).add({
       node instanceof CfnResource &&
       node.cfnResourceType === 'AWS::Cognito::UserPoolDomain'
     ) {
-      const domainPrefix = getDomainPrefixForStack(backend.auth.stack.stackName);
+      const domainPrefix = getDomainPrefixForStack(
+        backend.auth.stack.stackName
+      );
       if (domainPrefix) node.addPropertyOverride('Domain', domainPrefix);
     }
   },

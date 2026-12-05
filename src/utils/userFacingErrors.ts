@@ -27,6 +27,8 @@ export const getUserFacingErrorMessage = (
   const normalized = message.toLowerCase();
 
   if (!message || message === '[object object]') return fallback;
+  if (normalized.includes('name is already taken'))
+    return 'That name is already taken. Please choose another.';
   if (
     normalized.includes('user pool client') &&
     (normalized.includes('does not exist') || normalized.includes('not found'))

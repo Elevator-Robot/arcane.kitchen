@@ -1,25 +1,20 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Amplify } from 'aws-amplify';
-import { Authenticator, Text } from '@aws-amplify/ui-react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { client } from './dataClient';
 import { isMockPreview } from './preview/config';
 import PreviewControls from './preview/PreviewControls';
 import { useAuthenticator } from '@aws-amplify/ui-react-core';
 import {
-  confirmSignUp,
   fetchAuthSession,
   fetchUserAttributes,
   getCurrentUser,
-  signIn,
   signOut as amplifySignOut,
-  signUp,
 } from 'aws-amplify/auth';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import AuthModal, { AuthIntro } from './components/AuthModal';
 import ErrorArtwork from './components/ErrorArtwork';
 import { sanctuaryThemeStyle } from './theme/sanctuaryTheme';
 import RecipeBuilder from './components/RecipeBuilder';
-import AdminDashboard from './components/AdminDashboard';
+import type AdminDashboardComponent from './components/AdminDashboard';
 import WorkspaceFooter from './components/WorkspaceFooter';
 import {
   AuthSignInOptions,
@@ -35,8 +30,10 @@ import {
   reconcileUserProfileOnLogin,
   sanitizeUsername,
 } from './utils/userProfiles';
-import { getUserFacingErrorMessage } from './utils/userFacingErrors';
+import { authServices, hasAmplifyAuthConfig } from './utils/authServices';
 
+const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
+const Authenticator = lazy(() => import('./components/AmplifyAuthenticator'));
 const authFormFields = {
   signIn: {
     username: {
@@ -106,145 +103,6 @@ const persistAuthState = (authState: PersistedAuthState | null) => {
   } catch {
     // ignore storage failures
   }
-};
-
-const hasAmplifyAuthConfig = () => {
-  try {
-    return Boolean((Amplify.getConfig() as { Auth?: unknown })?.Auth);
-  } catch {
-    return false;
-  }
-};
-
-const pendingConfirmations = new Map<string, Promise<any>>();
-const pendingSignIns = new Map<string, Promise<any>>();
-
-export const authServices = {
-  handleSignIn(input: any) {
-    const username = input.username?.trim().toLowerCase();
-    const password = input.password;
-
-    const key = `${username}:${password}`;
-    const pending = pendingSignIns.get(key);
-    if (pending) return pending;
-
-    const request = (async () => {
-      if (!hasAmplifyAuthConfig()) {
-        throw new Error(
-          'Authentication is not configured yet. Please try again later.'
-        );
-      }
-
-      try {
-        return await signIn({ username, password });
-      } catch (error: any) {
-        const shouldCreateAccount =
-          error?.name === 'UserNotFoundException' ||
-          error?.name === 'NotAuthorizedException';
-
-        if (!shouldCreateAccount) {
-          throw new Error(
-            getUserFacingErrorMessage(
-              error,
-              'Sign-in failed. Please try again.'
-            )
-          );
-        }
-
-        try {
-          const defaultNickname = username.split('@')[0] || 'cook';
-          const signUpResult = await signUp({
-            username,
-            password,
-            options: {
-              autoSignIn: true,
-              userAttributes: {
-                email: username,
-                nickname: defaultNickname,
-              },
-            },
-          });
-
-          if (signUpResult.isSignUpComplete) {
-            return await signIn({ username, password });
-          }
-
-          return {
-            isSignedIn: false,
-            nextStep: {
-              signInStep: 'CONFIRM_SIGN_UP',
-            },
-          } as any;
-        } catch (signUpError: any) {
-          if (signUpError?.name === 'UsernameExistsException') {
-            throw new Error(
-              getUserFacingErrorMessage(
-                error,
-                'Sign-in failed. Please try again.'
-              )
-            );
-          }
-
-          throw new Error(
-            getUserFacingErrorMessage(
-              signUpError,
-              'Account creation failed. Please try again.'
-            )
-          );
-        }
-      }
-    })();
-
-    pendingSignIns.set(key, request);
-    void request.then(
-      () => pendingSignIns.delete(key),
-      () => pendingSignIns.delete(key)
-    );
-    return request;
-  },
-
-  async handleConfirmSignUp(input: any) {
-    const username = input.username?.trim().toLowerCase();
-    const confirmationCode =
-      input.confirmation_code?.trim() ||
-      input.confirmationCode?.trim() ||
-      input.code?.trim() ||
-      '';
-
-    if (!confirmationCode) {
-      throw new Error('Code is required to confirm sign up');
-    }
-
-    const key = `${username}:${confirmationCode}`;
-    const pending = pendingConfirmations.get(key);
-    if (pending) return pending;
-
-    const request = (async () => {
-      try {
-        return await confirmSignUp({
-          username,
-          confirmationCode,
-        });
-      } catch (error: any) {
-        console.error('Cognito confirmSignUp failed', {
-          name: error?.name,
-          message: error?.message,
-          httpStatusCode: error?.metadata?.httpStatusCode,
-        });
-        throw new Error(
-          getUserFacingErrorMessage(
-            error,
-            'We could not verify your account. Please try again.'
-          )
-        );
-      } finally {
-        pendingConfirmations.delete(key);
-      }
-    })();
-
-    pendingConfirmations.set(key, request);
-    return request;
-  },
 };
 
 function ConfirmationCodeHeader() {
@@ -328,9 +186,9 @@ function ConfirmationCodeHeader() {
 
   return (
     <div className="confirmation-code-panel">
-      <Text className="amplify-authenticator__subtitle">
+      <p className="amplify-authenticator__subtitle">
         Enter the 6-digit code we sent to your email.
-      </Text>
+      </p>
 
       <div className="confirmation-code-grid">
         {code.map((digit, index) => (
@@ -362,7 +220,7 @@ function AuthSuccess({ onComplete }: { onComplete: () => Promise<void> }) {
 }
 
 function AdminDashboardRoute(
-  props: Omit<React.ComponentProps<typeof AdminDashboard>, 'onBack'>
+  props: Omit<React.ComponentProps<typeof AdminDashboardComponent>, 'onBack'>
 ) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -380,7 +238,11 @@ function AdminDashboardRoute(
       />
     );
   }
-  return <AdminDashboard {...props} onBack={() => navigate('/discover')} />;
+  return (
+    <Suspense fallback={<StartupLoading />}>
+      <AdminDashboard {...props} onBack={() => navigate('/discover')} />
+    </Suspense>
+  );
 }
 
 type AppProps = {
@@ -710,22 +572,24 @@ function App({ pathname, search }: AppProps = {}) {
               {authNotice}
             </div>
           )}
-          <AuthSignInOptions>
-            <Authenticator
-              hideSignUp
-              components={{
-                Header: AuthIntro,
-                SignIn: { Footer: EmailSignInFooter },
-                ConfirmSignUp: {
-                  Header: ConfirmationCodeHeader,
-                },
-              }}
-              formFields={authFormFields}
-              services={authServices}
-            >
-              {() => <AuthSuccess onComplete={handleAuthComplete} />}
-            </Authenticator>
-          </AuthSignInOptions>
+          <Suspense fallback={<p role="status">Loading sign-in…</p>}>
+            <AuthSignInOptions>
+              <Authenticator
+                hideSignUp
+                components={{
+                  Header: AuthIntro,
+                  SignIn: { Footer: EmailSignInFooter },
+                  ConfirmSignUp: {
+                    Header: ConfirmationCodeHeader,
+                  },
+                }}
+                formFields={authFormFields}
+                services={authServices}
+              >
+                {() => <AuthSuccess onComplete={handleAuthComplete} />}
+              </Authenticator>
+            </AuthSignInOptions>
+          </Suspense>
         </AuthModal>
       )}
     </div>

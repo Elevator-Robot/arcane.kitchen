@@ -78,4 +78,31 @@ describe('cooking companion', () => {
       screen.getByRole('checkbox', { name: 'Step 1: Knead the dough.' })
     ).toBeEnabled();
   });
+
+  it('restores saved checks when ingredients arrive after the first render', () => {
+    sessionStorage.setItem(
+      'arcaneKitchen.cooking.bread',
+      JSON.stringify({
+        signature: JSON.stringify([
+          recipe.recipeId,
+          recipe.ingredients,
+          recipe.instructions,
+        ]),
+        ingredients: [0],
+        steps: [1],
+      })
+    );
+    const view = render(
+      <RecipeCookingGuide
+        {...recipe}
+        ingredients={[]}
+        ingredientStatus="Loading ingredients…"
+      />
+    );
+    view.rerender(<RecipeCookingGuide {...recipe} />);
+    expect(screen.getByRole('checkbox', { name: '500 g flour' })).toBeChecked();
+    expect(
+      screen.getByRole('checkbox', { name: 'Step 2: Bake for 35 minutes.' })
+    ).toBeChecked();
+  });
 });

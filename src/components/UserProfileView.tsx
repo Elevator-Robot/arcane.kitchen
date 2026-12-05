@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import ProfileHeader from './profile/ProfileHeader';
 import NavigationTabs, { type TabKey } from './profile/NavigationTabs';
 import RecipeCard from './profile/RecipeCard';
@@ -6,7 +6,6 @@ import ShareProfileButton from './profile/ShareProfileButton';
 import type { User, Recipe } from '../types/profile';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { LogOut, Plus } from 'lucide-react';
-import AdminDashboard from './AdminDashboard';
 import { getUserFacingErrorMessage } from '../utils/userFacingErrors';
 import Button from './ui/Button';
 import {
@@ -20,12 +19,13 @@ import {
   type KitchenIdentity,
 } from '../utils/kitchenIdentity';
 
+const AdminDashboard = lazy(() => import('./AdminDashboard'));
 type Props = {
   user: User;
   publishedRecipes: Recipe[];
   isLoadingRecipes?: boolean;
   savedRecipes?: Recipe[];
-  onSelectPreset?: (file: string) => void;
+  onSelectPreset?: (file: string) => void | Promise<void>;
   onNewRecipe?: () => void;
   onRecipeOptions?: (id: Recipe['id']) => void;
   onOpenRecipe?: (id: Recipe['id']) => void;
@@ -41,7 +41,8 @@ type Props = {
     name?: string;
     handle?: string;
     bio?: string;
-  }) => void;
+    avatar?: string;
+  }) => void | Promise<void>;
 };
 
 export default function UserProfileView({
@@ -218,24 +219,32 @@ export default function UserProfileView({
           />
         )}
         {backroomsActive ? (
-          <AdminDashboard
-            isAuthenticated={isOwnProfile}
-            isAdmin={isAdmin}
-            embedded
-            profileTheme={identity.theme}
-            onBack={() => setActiveTab('recipes')}
-            onContentChanged={onAdminContentChanged}
-            profilePinAction={
-              onSaveKitchenIdentity ? (
-                <Button
-                  variant="secondary"
-                  onClick={() => setCustomizing('signatureRecipeId')}
-                >
-                  {signature ? 'Change pinned recipe' : 'Pin recipe'}
-                </Button>
-              ) : undefined
+          <Suspense
+            fallback={
+              <p role="status" className="p-6">
+                Loading Backrooms…
+              </p>
             }
-          />
+          >
+            <AdminDashboard
+              isAuthenticated={isOwnProfile}
+              isAdmin={isAdmin}
+              embedded
+              profileTheme={identity.theme}
+              onBack={() => setActiveTab('recipes')}
+              onContentChanged={onAdminContentChanged}
+              profilePinAction={
+                onSaveKitchenIdentity ? (
+                  <Button
+                    variant="secondary"
+                    onClick={() => setCustomizing('signatureRecipeId')}
+                  >
+                    {signature ? 'Change pinned recipe' : 'Pin recipe'}
+                  </Button>
+                ) : undefined
+              }
+            />
+          </Suspense>
         ) : (
           <div className="ak-profile-layout">
             <div className="min-w-0">

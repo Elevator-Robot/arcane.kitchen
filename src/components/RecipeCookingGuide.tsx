@@ -23,7 +23,7 @@ export default function RecipeCookingGuide({
     () => ({ signature, ingredients: [], steps: [] }),
     [signature]
   );
-  const [progress, setProgress] = useState<Progress>(() => {
+  const restored = useMemo<Progress>(() => {
     try {
       const saved = JSON.parse(sessionStorage.getItem(key) || 'null');
       if (
@@ -55,8 +55,9 @@ export default function RecipeCookingGuide({
       /* A private browser may disable session storage. */
     }
     return empty;
-  });
-  const current = progress.signature === signature ? progress : empty;
+  }, [key, signature, ingredients.length, instructions.length, empty]);
+  const [progress, setProgress] = useState<Progress>(restored);
+  const current = progress.signature === signature ? progress : restored;
 
   useEffect(() => {
     // Wait for ingredients before replacing any existing cooking session.

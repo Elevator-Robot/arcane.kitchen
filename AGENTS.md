@@ -30,6 +30,11 @@ Recipe identity fields:
 - `Recipe.createdBy` is denormalized display metadata and must match the owner's `@username`
 - Recipe creation, edits, username changes, and ownership transfers synchronize `createdBy`
 
+Ingredient storage:
+
+- New publishes and edits store `{ name, amount, unit }[]` as JSON in `Recipe.ingredients`, atomically with the recipe. `src/utils/recipeIngredients.ts` reads that field first and paginates legacy joins only when it is null.
+- Legacy `Ingredient`/`RecipeIngredient` records remain readable but are writable only by admins. Deploy the schema and regenerate outputs together with the frontend; old frontend tabs must reload before editing.
+
 UserProfile login reconciliation:
 
 - On every successful login, the backend `UserProfile` row is checked first and wins over Cognito/local cache values
@@ -87,7 +92,8 @@ Authentication submission:
 
 - Save counts ("hearts") are DERIVED from the `Favorite` records, not a stored counter: the count on a recipe is the number of `Favorite` rows whose `recipeId` matches it — i.e. how many people currently have it saved.
 - To make this queryable, `Favorite` authorization includes `read` for authenticated users and guests (in addition to the owner write via `ownerDefinedIn('userId')`).
-- `RecipeBuilder.tsx` loads all favorites once (`Favorite.list`) and builds a `recipeId → count` map (`recipeSaves` state); `toggleFavoriteRecipe` updates the map optimistically (±1) alongside the `Favorite` create/delete.
+- `RecipeBuilder.tsx` paginates `Favorite.list` once for both counts and the current account's saved collection. Membership toggles optimistically; counts update after backend success. Deletes use actual stored IDs, including legacy records.
+- Favorites never import or write the old unscoped localStorage cache. Account changes clear private membership and discard stale responses.
 - The save-count load falls back from `userPool` to `identityPool` auth (same pattern as the recipe feed) so guests get real counts too; `Favorite.list` with no `authMode` fails for guests.
 - Card previews, the expanded view, and the Profile page (published + saved card counts) all read from `recipeSaves`; clicking the heart toggles the save (the heart was removed from the image overlay). The legacy `FeedRecipe.saves` string field (`'New'`) is NOT a count and must not be used for display.
 
@@ -152,8 +158,9 @@ Authentication submission:
 - Deploy the updated Amplify data schema and regenerate outputs before using Kitchen Sanctuary persistence in a live environment.
 - **The DynamoDB `UserProfile` model is the backend source of truth** for public profiles (`/u/:username` pages + recipe author attribution). One row per user: `userId` (owner), `username` (required, GSI key), `displayName` (required), `bio`, `avatar`, `needsUsernameSetup`. Auth is `ownerDefinedIn('userId')` for writes + authenticated/guest read, with `secondaryIndexes([index('username'), index('userId')])`. See `docs/data-models.md`.
 - `RecipeBuilder` loads all public profiles once via `listUserProfilesFromBackend` into `backendProfilesByUserId`/`backendProfilesByUsername`; `/u/:username` (`profileRouteProfile`) and recipe author hydration read from these backend maps first, falling back to localStorage.
-- Username uniqueness is enforced server-side by `isUsernameTakenServerSide` (backend list check) on create/rename — no Lambda; a tiny race window is accepted. Because `username` is a GSI key, renames delete + recreate the row (can't UpdateItem a GSI key).
-- **Cognito is not the source of truth.** Every profile edit is still mirrored into Cognito attributes via `syncProfileToCognito` (`displayName`→`nickname`, `bio`→`custom:bio`, `avatar`→`custom:avatar`), and edits also sync to the `UserProfile` model via `syncUserProfilesToBackend` (owner-scoped, best-effort).
+- Username availability uses the existing username GSI, falling back to paginated scans for older/preview clients; failed checks reject saves. This check-then-write is not atomic. Renames update the existing row in place: secondary index keys are mutable.
+- Name, portrait, and bio saves wait for successful backend writes before changing caches/UI. Name and portrait share one write; errors preserve drafts. `usernameUpdatedAt` persists the UI cooldown across login reconciliation.
+- **Cognito is not the source of truth.** Cognito mirroring via `syncProfileToCognito` remains best-effort (`displayName`→`nickname`, `bio`→`custom:bio`, `avatar`→`custom:avatar`). Explicit profile saves require a successful owner-scoped `UserProfile` write; initialization synchronization remains best-effort.
 - **The deployed Cognito pool schema is immutable.** Only attributes created when the pool was first deployed can be written (`nickname`, `custom:bio`, `custom:avatar`, character-preference customs). Adding new attributes to `amplify/auth/resource.ts` breaks the stack update — do not add any without recreating the pool (which deletes all users)
 - `amplify/auth/resource.ts` declares the mutable attributes: `nickname`, `custom:bio`, `custom:avatar`, plus character-preference customs (`custom:cookingStyle`, `custom:magicalSpecialty`, `custom:favoriteIngredients`)
 - The username/handle has no free Cognito attribute in the frozen schema, so it lives only in the `UserProfile` model + localStorage cache
@@ -164,6 +171,7 @@ Authentication submission:
 - New profiles without an existing avatar are seeded with one random preset avatar from `src/assets/avatars/` and persist it until changed
 - Fallback: if no avatar selected, shows the initial letter of the display name
 - The external-profile block shows only `profileRouteProfile.avatar` (never the viewer's own avatar), and shares the profile handle via `shareProfile` → `onShareProfile`
+- IndexedDB draft saves/deletes change only the target record and close their connections. Reads merge newer localStorage fallback records; autosaves serialize, retain one draft ID, and pause during publishing.
 
 ## CloudFront CDN
 
@@ -211,7 +219,7 @@ Authentication submission:
 
 ## Service Worker (PWA)
 
-- The SW (`public/sw.js`) is registered **only in production** (`import.meta.env.PROD` in `src/main.tsx`). In dev mode any previously registered SW is unregistered and any leftover caches are purged instead.
+- The SW (`public/sw.js`) is registered **only in production** (`import.meta.env.PROD` in `src/main.tsx`). Dev unregisters only this app's `/sw.js` worker and removes only `arcane-kitchen-*` caches. Production cleanup uses the same cache prefix; arbitrary API GETs are not cached and asset writes use `waitUntil`.
 - Why: `sw.js` serves same-origin static GETs cache-first, except runtime `amplify_outputs.json`, which is always fetched from the network. Caching Vite dev modules (`/node_modules/.vite/deps/*`) across optimize passes yields duplicate module instances in the browser ("Invalid hook call: dispatcher is null"). Hashed prod bundles are immutable and safe.
 - `amplify_outputs.json` is never cached because stale branch Identity Pool IDs cause authentication and data requests to fail after an Amplify environment is replaced.
 - Caches left behind by an unregistered dev SW can hold stale/mangled copies of unhashed source modules (e.g. the old pre-router `RecipeBuilder.tsx`), so dev boot also runs `caches.delete()` on every recognized cache name.
@@ -242,11 +250,15 @@ Authentication submission:
 - `Recipe` and `Comment` include moderation visibility metadata; `UserProfile` stores moderation state and `AdminAuditLog` stores admin-action history. Privileged operations and feed filtering must still be backend-enforced before these fields are used in production flows.
 - The admin Users tab reads all Cognito users through the admin-authorized `listAdminUsers` query; `UserProfile` remains the source for app profile and moderation metadata.
 - The `Admins` Cognito group uses a separate identity-pool role, so admin recipe-image uploads require an explicit `Admins` storage rule in addition to the authenticated rule.
+- Moderation metadata is writable only by admins (plus the privileged backend resource), not record owners. Admin Cognito policies are scoped to the application's pool; handlers use SDK v3 on Node.js 22. Moderation follows every page with bounded write concurrency; transfers validate destination status, use conditional writes, and report failed compensation honestly.
+- New photo uploads use `recipe-images/{identityId}/…`; ordinary members can write/delete only their own identity prefix. Existing flat image keys remain publicly readable but admin-write-only.
 
 ## Agent checklist for every PR
 
-- `.github/workflows/pr-checks.yml` runs independent Lint, Unit tests, CLI tests, and Build checks on PR open/reopen/ready-for-review and every PR-branch push. CI uses Node.js 24, `npm ci`, an npm download cache, read-only repository access, and per-PR cancellation of superseded runs; it needs no AWS credentials or generated outputs.
-- Vitest runs `src/**/*.{test,spec}.{ts,tsx}`; run the Node CLI test separately with `node --test scripts/resolve-ampx-entry.test.cjs`.
+- `.github/workflows/pr-checks.yml` runs independent Lint, Unit tests, CLI tests, Build, Backend types, and Production dependency audit checks. CI uses Node.js 24, `npm ci`, an npm download cache, read-only repository access, and per-PR cancellation; it needs no AWS credentials or generated outputs.
+- Vitest runs frontend tests plus `amplify/**/*.test.ts` (backend tests use the Node environment and mocked services). `npm run check:backend` checks backend types without deployment. Run the Node CLI tests separately.
+- Vite 7 requires Node.js 20.19+ or 22.12+; Node.js 24 is recommended. Sign-in forms and Backrooms are lazy-loaded. `aws-sdk` v2 remains dev-only for the migration CLI; deployed handlers use v3. The Handlebars override patches Amplify's pinned generator dependency.
+- `docs/repository-review.md` records fixed findings, measured bundle changes, deployment requirements, and outstanding backend-enforcement/toolchain risks. A clean production audit does not imply a clean development-toolchain audit.
 
 1. Check whether any change made AGNET.md inaccurate.
 2. If yes, update AGNET.md before opening or merging the PR.

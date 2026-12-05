@@ -1,5 +1,5 @@
 // Arcane Kitchen Service Worker
-const CACHE_NAME = 'arcane-kitchen-v4';
+const CACHE_NAME = 'arcane-kitchen-v5';
 const urlsToCache = [
   '/manifest.json',
   '/favicon.svg',
@@ -65,7 +65,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets: cache-first, refreshed in the background. Hashed bundle
+  // Only public static files belong in this cache, never arbitrary API GETs.
+  if (
+    !urlsToCache.includes(url.pathname) &&
+    !url.pathname.startsWith('/assets/') &&
+    !url.pathname.startsWith('/images/')
+  )
+    return;
+
+  // Static assets: cache-first. Hashed bundle
   // filenames are immutable, so a cache hit is always safe; a missing file
   // (e.g. a freshly deployed hashed bundle) goes to the network and is cached.
   event.respondWith(
@@ -76,9 +84,14 @@ self.addEventListener('fetch', (event) => {
         fetch(event.request).then((response) => {
           if (response && (response.ok || response.type === 'opaque')) {
             const clone = response.clone();
-            caches
-              .open(CACHE_NAME)
-              .then((cache) => cache.put(event.request, clone));
+            event.waitUntil(
+              caches
+                .open(CACHE_NAME)
+                .then((cache) => cache.put(event.request, clone))
+                .catch(() => {
+                  /* Storage failure must not fail the request. */
+                })
+            );
           }
           return response;
         })
@@ -95,7 +108,9 @@ self.addEventListener('activate', (event) => {
       const cacheNames = await caches.keys();
       await Promise.all(
         cacheNames
-          .filter((name) => name !== CACHE_NAME)
+          .filter(
+            (name) => name.startsWith('arcane-kitchen-') && name !== CACHE_NAME
+          )
           .map((name) => caches.delete(name))
       );
     })()

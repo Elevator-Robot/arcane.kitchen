@@ -40,5 +40,4 @@ const customRender = (
     wrapper: ({ children }) => <BrowserRouter>{children}</BrowserRouter>,
   });
 
-export * from '@testing-library/react';
 export { customRender as render };

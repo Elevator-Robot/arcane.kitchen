@@ -43,8 +43,8 @@ The UI's culinary-guild design and cooking companion are documented in [UI desig
 
 Prerequisites:
 
-- Node.js 20+
-- AWS credentials with Amplify deployment access
+- Node.js 24 recommended (Vite requires 20.19+ or 22.12+)
+- AWS credentials with Amplify deployment access, only when working with a real backend
 
 Install dependencies:
 
@@ -74,6 +74,22 @@ npm run destroy:sandbox
 
 - Production deploys run through Amplify Hosting using `amplify.yml`.
 - `amplify_outputs.json` is generated during deploy and used by the frontend at runtime.
+- The ingredient-storage and authorization changes require a coordinated backend/frontend deployment. Existing recipes need no backfill; old frontend tabs must reload. See [review and rollout notes](docs/repository-review.md).
+
+## Verification
+
+```bash
+npm run lint:strict
+npm run test:run
+npm run check:backend
+node --test scripts/resolve-ampx-entry.test.cjs scripts/migrate-aws-account.test.cjs
+python3 -m unittest discover -s scripts/notifications -p 'test_*.py' -v
+npm run build
+npm audit --omit=dev
+```
+
+The review's fixed findings, performance measurements, and remaining risks are in
+[`docs/repository-review.md`](docs/repository-review.md).
 
 ## Contributing
 

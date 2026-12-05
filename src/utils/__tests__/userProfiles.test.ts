@@ -34,6 +34,7 @@ describe('userProfiles helpers', () => {
     expect(validateUsername(suggested)).toBe(true);
     expect(existing).not.toContain(suggested);
     expect(validateUsername(buildSuggestedUsername('  ', ['cook']))).toBe(true);
+    expect(validateUsername(buildSuggestedUsername('Al'))).toBe(true);
   });
 
   it('parses recipe and profile routes from pathnames', () => {
@@ -331,5 +332,128 @@ describe('backend profile helpers', () => {
 
     expect(create).toHaveBeenCalledTimes(1);
     expect(create.mock.calls[0][0].userId).toBe('user-2');
+  });
+
+  it('keeps the same row, moderation state, and identity when renaming', async () => {
+    const { syncUserProfilesToBackend } = await import('../userProfiles');
+    const existing = { ...profile, id: 'profile-id', isBanned: true };
+    const update = vi.fn().mockResolvedValue({ data: existing });
+    const remove = vi.fn();
+    const create = vi.fn();
+    const list = vi.fn().mockImplementation(async ({ filter }) => ({
+      data: filter?.userId ? [existing] : [],
+    }));
+    await syncUserProfilesToBackend(
+      { 'user-1': { ...profile, username: 'new_name', bio: '' } },
+      {
+        models: { UserProfile: { list, update, delete: remove, create } },
+      },
+      'user-1',
+      { strict: true }
+    );
+    expect(remove).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'profile-id',
+        username: 'new_name',
+        bio: '',
+      }),
+      { authMode: 'userPool' }
+    );
+    expect(update.mock.calls[0][0]).not.toHaveProperty('isBanned');
+  });
+
+  it('rejects a taken rename without deleting or updating the profile', async () => {
+    const { syncUserProfilesToBackend } = await import('../userProfiles');
+    const update = vi.fn(),
+      remove = vi.fn();
+    const list = vi.fn().mockImplementation(async ({ filter }) => ({
+      data: filter?.userId
+        ? [{ ...profile, id: 'original' }]
+        : [{ ...profile, userId: 'someone-else' }],
+    }));
+    await expect(
+      syncUserProfilesToBackend(
+        { 'user-1': { ...profile, username: 'taken' } },
+        {
+          models: { UserProfile: { list, update, delete: remove } },
+        },
+        'user-1',
+        { strict: true }
+      )
+    ).rejects.toThrow('already taken');
+    expect(remove).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when name availability cannot be checked', async () => {
+    const { isUsernameTakenServerSide } = await import('../userProfiles');
+    const list = vi.fn().mockResolvedValue({
+      data: [],
+      errors: [{ message: 'network error' }],
+    });
+    await expect(
+      isUsernameTakenServerSide('riddle', 'user-1', {
+        models: { UserProfile: { list } },
+      })
+    ).rejects.toThrow('could not be checked');
+  });
+
+  it('finds profiles and name conflicts after an empty first scan page', async () => {
+    const {
+      getUserProfileByUsername,
+      isUsernameTakenServerSide,
+      listUserProfilesFromBackend,
+    } = await import('../userProfiles');
+    const list = vi
+      .fn()
+      .mockImplementation(async ({ nextToken }) =>
+        nextToken ? { data: [profile] } : { data: [], nextToken: 'second' }
+      );
+    const client = { models: { UserProfile: { list } } };
+    expect(await getUserProfileByUsername('riddle', client)).toEqual(profile);
+    expect(
+      await isUsernameTakenServerSide('riddle', 'different-user', client)
+    ).toBe(true);
+    expect(await listUserProfilesFromBackend(client)).toEqual([profile]);
+  });
+
+  it('propagates failed profile writes to explicit save callers', async () => {
+    const { syncUserProfilesToBackend } = await import('../userProfiles');
+    const client = {
+      models: {
+        UserProfile: {
+          list: vi.fn().mockResolvedValue({ data: [{ ...profile, id: 'p' }] }),
+          update: vi
+            .fn()
+            .mockResolvedValue({ data: null, errors: [{ message: 'denied' }] }),
+        },
+      },
+    };
+    await expect(
+      syncUserProfilesToBackend({ 'user-1': profile }, client, 'user-1', {
+        strict: true,
+      })
+    ).rejects.toThrow('denied');
+  });
+
+  it('uses existing profile indexes instead of scanning the table when available', async () => {
+    const { getUserProfileByUsername } = await import('../userProfiles');
+    const list = vi.fn();
+    const listUserProfileByUsername = vi
+      .fn()
+      .mockResolvedValue({ data: [profile] });
+    const client = {
+      models: { UserProfile: { list, listUserProfileByUsername } },
+    };
+    expect(
+      await getUserProfileByUsername('riddle', client, 'identityPool')
+    ).toEqual(profile);
+    expect(list).not.toHaveBeenCalled();
+    expect(listUserProfileByUsername).toHaveBeenCalledWith(
+      { username: 'riddle' },
+      { authMode: 'identityPool', nextToken: undefined }
+    );
   });
 });
